@@ -428,7 +428,15 @@ def test_chart_choices_follow_the_fields():
     assert chart_choices(_request("Category", "Series", "Y")) == [
         "Column", "Bar", "Line"]
     assert chart_choices(_request("Values", visual="card")) == []
-    assert chart_choices(_request("Category", "Y", "Y2")) == []
+    # Net sales against target by month (combo chart): no pie of two measures.
+    assert chart_choices(_request("Category", "Y", "Y2",
+                                  visual="lineClusteredColumnComboChart")) == [
+        "Column", "Bar", "Line"]
+    assert chart_choices(_request("Category", "Y", "Y")) == ["Column", "Bar", "Line"]
+    # Several measures without a breakdown: slices or bars.
+    assert chart_choices(_request("Y", "Y", visual="pieChart")) == [
+        "Pie", "Donut", "Column", "Bar"]
+    assert chart_choices(_request("Y", visual="card")) == []
     assert chart_choices(None) == []
 
 
@@ -459,3 +467,19 @@ def test_requested_chart_that_cannot_be_drawn_is_explained():
         plan(group_by=()), "Net Sales", preferred_type="pieChart", row_count=1,
         explain_type=False)
     assert quiet == []
+
+
+def test_a_combo_chart_redrawn_as_another_type_moves_the_second_measure():
+    built = _request("Category", "Y", "Y2", visual="lineClusteredColumnComboChart")
+    redrawn = with_chart_type(built, "Line")
+    assert redrawn["visualType"] == "lineChart"
+    assert [f["role"] for f in redrawn["fields"]] == ["Category", "Y", "Y"]
+    assert with_chart_type(built, "Auto") == built
+    assert [f["role"] for f in built["fields"]] == ["Category", "Y", "Y2"]
+
+
+def test_no_chart_choices_for_measures_that_do_not_add_up():
+    request = {"visualType": "multiRowCard", "fields": [
+        {"role": "Y", "target": {"table": "FactSales", "measure": "Gross Margin %"}},
+        {"role": "Y", "target": {"table": "FactSales", "measure": "Net Sales"}}]}
+    assert chart_choices(request) == []

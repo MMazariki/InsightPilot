@@ -178,28 +178,44 @@ CHART_CHOICES = {
 
 
 def chart_choices(request):
-    """Labels of the chart types that can show ``request``'s fields: pie
-    and donut need one breakdown and one measure; a second breakdown
-    (legend) allows column, bar and line. Cards, tables and two-measure
-    combinations offer none."""
+    """Labels of the chart types that can show ``request``'s fields.
+
+    * one breakdown and one measure: every type;
+    * a second breakdown (legend), or several measures over a breakdown
+      (the column-and-line combo of "net sales against target by month"):
+      column, bar and line;
+    * several additive measures without a breakdown: pie, donut, column
+      and bar (each measure is a slice or a bar).
+    Cards and tables offer none."""
 
     if not request:
         return []
-    roles = [field["role"] for field in request.get("fields") or []]
-    if roles.count("Category") != 1 or roles.count("Y") != 1 \
-            or set(roles) - {"Category", "Y", "Series"}:
+    fields = request.get("fields") or []
+    roles = [field["role"] for field in fields]
+    if set(roles) - {"Category", "Y", "Y2", "Series"}:
         return []
-    if "Series" in roles:
+    categories = roles.count("Category")
+    measures = roles.count("Y") + roles.count("Y2")
+    if categories == 1 and measures == 1:
+        return ["Column", "Bar", "Line"] if "Series" in roles else list(CHART_CHOICES)
+    if categories == 1 and measures >= 2 and "Series" not in roles:
         return ["Column", "Bar", "Line"]
-    return list(CHART_CHOICES)
+    if categories == 0 and measures >= 2 and "Series" not in roles and all(
+            _is_additive(f["target"]) for f in fields):
+        return ["Pie", "Donut", "Column", "Bar"]
+    return []
 
 
 def with_chart_type(request, label):
-    """A copy of ``request`` drawn as the chosen type (``None`` = as built)."""
+    """A copy of ``request`` drawn as the chosen type (``None`` = as built).
+    A secondary-axis measure (``Y2`` of the combo chart) becomes another
+    value of the chosen type."""
 
     new = dict(request)
     if label in CHART_CHOICES:
         new["visualType"] = CHART_CHOICES[label]
+        new["fields"] = [dict(f, role="Y") if f.get("role") == "Y2" else f
+                         for f in request.get("fields") or []]
     return new
 
 
