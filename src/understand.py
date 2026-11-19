@@ -324,6 +324,29 @@ _NUMBER_WORDS = {w: i for i, w in enumerate(
 _LAST_N = re.compile(
     r"\b(?:last|past|previous|prior)\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS)
     + r")\s+((?:complete|full|whole)\s+)?(days?|weeks?|months?|years?)\b", re.I)
+_RELATIVE_WORDS = re.compile(
+    r"\b(?:this|last|past|previous|prev|prior|current|ago|to date|ytd|mtd|qtd|"
+    r"recent|recently|lately|so far|yesterday|today|latest)\b", re.I)
+# "Which brand ...": the column the question asks about (APP3-018 came back
+# with no breakdown). Longer names first.
+_WHICH_COLUMNS = [
+    (r"store types?", "DimStore[StoreType]"), (r"stores?|branch(?:es)?|shops?",
+                                               "DimStore[StoreName]"),
+    (r"regions?", "DimStore[Region]"), (r"cit(?:y|ies)", "DimStore[City]"),
+    (r"sub-?categor(?:y|ies)", "DimProduct[Subcategory]"),
+    (r"categor(?:y|ies)", "DimProduct[Category]"), (r"brands?", "DimProduct[Brand]"),
+    (r"products?|items?|skus?", "DimProduct[ProductName]"),
+    (r"(?:sales )?channels?", "FactSales[Channel]"),
+    (r"payment methods?", "FactSales[PaymentMethod]"),
+    (r"customer segments?|segments?", "DimCustomer[CustomerSegment]"),
+    (r"genders?", "DimCustomer[Gender]"), (r"age bands?|age groups?", "DimCustomer[AgeBand]"),
+    (r"day of (?:the )?week|weekday|day", "DimDate[DayName]"),
+    (r"months?", "DimDate[YearMonth]"), (r"quarters?", "DimDate[Quarter]"),
+    (r"years?", "DimDate[Year]"),
+]
+_WHICH = re.compile(
+    r"\b(?:which|what)\s+(?:(?:one|ones)\s+of\s+(?:the|our)\s+)?("
+    + "|".join(p for p, _ in _WHICH_COLUMNS) + r")\b", re.I)
 _WEEKEND = re.compile(r"\bweek[- ]?ends?\b", re.I)
 # Plural "weekdays" (not "by weekdays", the day names) or "on a weekday".
 _WEEKDAYS = re.compile(r"(?<!by )(?<!per )(?<!each )\bweek[- ]?days\b|"
@@ -437,6 +460,14 @@ def _correct(data, question, today=None):
             if not any(_is_column(b, "DimDate[Year]") for b in _names(breakdowns)):
                 breakdowns = breakdowns + ["DimDate[Year]"]
 
+    # A relative period with no relative word in the question ("Which
+    # region had the lowest net sales in 2024?" came back as this_year, so
+    # 2026): the years named in the question instead.
+    if data.get("period") and not _RELATIVE_WORDS.search(text):
+        data["period"] = None
+        data["years"] = sorted({int(y) for y in _YEAR.findall(text)})
+        data["date_from"] = data["date_to"] = None
+
     # "Gross profit in the past two years by year" came back with no period
     # (its years were written as growth): "the last/past N units" is read
     # from the words when the model left the period out.
@@ -522,6 +553,29 @@ def _correct(data, question, today=None):
             data["measures"] = named or list(dict.fromkeys(
                 m.split(" / ")[0] if m in ratios else m
                 for m in _names(data.get("measures"))))
+            sort = data.get("sort")
+            if isinstance(sort, dict) and sort.get("by") in ratios:
+                # "the most orders" was still ranked by Net Sales / Orders.
+                data["sort"] = {**sort, "by": data["measures"][0]}
+
+    # "Which brand grew the most between 2025 and 2026?" came back as Gross
+    # Margin % with no breakdown: the column asked about is kept, and a
+    # question naming no quantity is about Net Sales (as the prompt says).
+    which = _WHICH.search(text)
+    if which:
+        column = next(c for p, c in _WHICH_COLUMNS
+                      if re.fullmatch(p, which.group(1), re.I))
+        names = [_name(b).replace(" ", "") for b in breakdowns]
+        # Any time column answers "which month/year/day" (MonthName, Year ...).
+        present = column in names or (column.startswith("DimDate[") and any(
+            n.startswith("DimDate[") and n != "DimDate[IsWeekend]" for n in names))
+        if not present:
+            breakdowns = breakdowns + [column]
+    if isinstance(data.get("growth"), dict):
+        from evaluation.answerability import names_a_metric
+
+        if not names_a_metric(text, strict=True) and not derived:
+            data["measures"] = ["Net Sales"]
 
     # "Which category missed its target the most" is the lowest target
     # achievement (it came back as Variance, highest first).

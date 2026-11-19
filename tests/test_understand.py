@@ -394,3 +394,36 @@ def test_net_profit_margin_is_declined_although_the_wording_fixes_rename_it():
     a.ask("Show the net profit margin by region")
     assert "measure_name:missing" in a.last_trace["stages"]
     assert seen["planned"] == [] and a.powerbi.queries == []
+
+
+def test_a_relative_period_without_relative_words_is_the_named_year():
+    data = corrected("Which region had the lowest net sales in 2024?",
+                     breakdowns=["DimStore[Region]"], period="this_year")
+    assert data["period"] is None and data["years"] == [2024]
+    assert "DimDate[Year] 2024" in und.compose(data)
+    assert corrected("Net sales this year", period="this_year")["years"] == [2026]
+
+
+def test_which_column_is_kept_and_growth_without_a_quantity_is_net_sales():
+    data = corrected("Which brand grew the most between 2025 and 2026?",
+                     measures=["Gross Margin %"],
+                     growth={"mode": "range", "years": [2025, 2026]})
+    assert data["breakdowns"] == ["DimProduct[Brand]"]
+    assert data["measures"] == ["Net Sales"]
+    assert corrected("Which store grew the most in units sold?",
+                     measures=["Units Sold"], breakdowns=["DimStore[StoreName]"],
+                     growth={"mode": "range"})["measures"] == ["Units Sold"]
+
+
+def test_which_month_keeps_a_month_name_breakdown():
+    data = corrected("Which month had the highest net sales in 2025?",
+                     breakdowns=["DimDate[MonthName]"], years=[2025])
+    assert data["breakdowns"] == ["DimDate[MonthName]"]
+
+
+def test_most_orders_is_orders_not_a_ratio():
+    data = corrected("Which day of the week has the most orders?",
+                     measures=["Net Sales / Orders"], breakdowns=["DimDate[DayName]"],
+                     top=1, sort={"by": "Net Sales / Orders", "direction": "desc"})
+    assert data["measures"] == ["Orders"]
+    assert und.compose(data).endswith("top 1 by Orders (descending)")
