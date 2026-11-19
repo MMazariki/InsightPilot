@@ -414,6 +414,40 @@ def _measure_named(words):
     return None
 
 
+_MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
+_MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
+_MONTHS["sept"] = 9
+_MONTH_YEAR = re.compile(
+    r"\b(" + "|".join(sorted(_MONTHS, key=len, reverse=True))
+    + r")\.?,?\s+((?:19|20)\d\d)\b", re.I)
+_QUARTER_YEAR = re.compile(
+    r"\bq([1-4])\s*,?\s*((?:19|20)\d\d)\b|\b((?:19|20)\d\d)\s*q([1-4])\b|"
+    r"\b(first|second|third|fourth)\s+quarter\s+(?:of\s+)?((?:19|20)\d\d)\b", re.I)
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4}
+
+
+def _named_spans(text):
+    """``(start, end)`` dates of every "<month> <year>" and "Q<n> <year>" in
+    ``text``."""
+
+    spans = []
+    for match in _MONTH_YEAR.finditer(text):
+        month, year = _MONTHS[match.group(1).lower()], int(match.group(2))
+        spans.append((dt.date(year, month, 1),
+                      dt.date(year, month, calendar.monthrange(year, month)[1])))
+    for match in _QUARTER_YEAR.finditer(text):
+        if match.group(1):
+            quarter, year = int(match.group(1)), int(match.group(2))
+        elif match.group(3):
+            quarter, year = int(match.group(4)), int(match.group(3))
+        else:
+            quarter, year = _ORDINALS[match.group(5).lower()], int(match.group(6))
+        last = quarter * 3
+        spans.append((dt.date(year, last - 2, 1),
+                      dt.date(year, last, calendar.monthrange(year, last)[1])))
+    return spans
+
+
 def _measures_in_text(text):
     """Model measures named in ``text``, longest names first, in the order
     they appear ("units sold" -> ["Units Sold"])."""
@@ -422,7 +456,9 @@ def _measures_in_text(text):
                     for m in t.get("Measures", [])), key=len, reverse=True)
     found, rest = [], str(text or "")
     for name in names:
-        match = re.search(r"(?<!\w)" + re.escape(name) + r"s?(?!\w)", rest, re.I)
+        # "target achievement" names "Target Achievement %".
+        words = re.escape(name[:-2] if name.endswith(" %") else name)
+        match = re.search(r"(?<!\w)" + words + r"s?(?:\s*%)?(?![\w%])", rest, re.I)
         if match:
             found.append((match.start(), name))
             rest = rest[:match.start()] + " " * len(match.group(0)) + rest[match.end():]
@@ -467,6 +503,18 @@ def _correct(data, question, today=None):
         data["period"] = None
         data["years"] = sorted({int(y) for y in _YEAR.findall(text)})
         data["date_from"] = data["date_to"] = None
+
+    # A named month or quarter of a year ("Units sold by store type in
+    # January 2026" came back as this month; "Cost by category in Q2 2025"
+    # lost the quarter): its exact dates.
+    spans = _named_spans(text)
+    if len(spans) == 1 and not _RELATIVE_WORDS.search(text):
+        start, end = spans[0]
+        data["period"] = None
+        data["years"] = []
+        data["date_from"], data["date_to"] = start.isoformat(), end.isoformat()
+        filters = [f for f in filters if not _name(f).startswith("DimDate[")
+                   or _is_column(_name(f), "DimDate[IsWeekend]")]
 
     # "Gross profit in the past two years by year" came back with no period
     # (its years were written as growth): "the last/past N units" is read
@@ -557,6 +605,16 @@ def _correct(data, question, today=None):
             if isinstance(sort, dict) and sort.get("by") in ratios:
                 # "the most orders" was still ranked by Net Sales / Orders.
                 data["sort"] = {**sort, "by": data["measures"][0]}
+        else:
+            # A measure the question names by its model name, replaced by
+            # another ("Target achievement by year" came back as Variance;
+            # APP1-024). Kept when the reading's measure contains the named
+            # one or the other way round (Sales Variance, Gross Margin %).
+            named = _measures_in_text(text)
+            reading = [m.lower() for m in _names(data.get("measures"))]
+            if named and not isinstance(data.get("share"), dict) and not any(
+                    n.lower() in m or m in n.lower() for n in named for m in reading):
+                data["measures"] = named
 
     # "Which brand grew the most between 2025 and 2026?" came back as Gross
     # Margin % with no breakdown: the column asked about is kept, and a

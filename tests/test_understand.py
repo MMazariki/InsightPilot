@@ -427,3 +427,31 @@ def test_most_orders_is_orders_not_a_ratio():
                      top=1, sort={"by": "Net Sales / Orders", "direction": "desc"})
     assert data["measures"] == ["Orders"]
     assert und.compose(data).endswith("top 1 by Orders (descending)")
+
+
+@pytest.mark.parametrize("question, start, end", [
+    ("Units sold by store type in January 2026", "2026-01-01", "2026-01-31"),
+    ("Cost by category in Q2 2025", "2025-04-01", "2025-06-30"),
+    ("Net sales in the second quarter of 2024", "2024-04-01", "2024-06-30"),
+    ("Net sales in Feb 2024", "2024-02-01", "2024-02-29"),
+])
+def test_a_named_month_or_quarter_is_its_exact_dates(question, start, end):
+    data = corrected(question, period="this_month", years=[2025],
+                     filters=[{"column": "DimDate[Quarter]", "values": ["Q2"]}])
+    assert (data["date_from"], data["date_to"]) == (start, end)
+    assert data["years"] == [] and data["filters"] == [] and data["period"] is None
+
+
+def test_two_named_months_are_left_to_the_reading():
+    data = corrected("Net sales in March 2025 and March 2026", years=[2025, 2026])
+    assert data.get("date_from") is None and data["years"] == [2025, 2026]
+
+
+def test_a_measure_named_by_its_model_name_replaces_another():
+    assert corrected("Target achievement by year", measures=["FactTarget[Variance]"],
+                     breakdowns=["DimDate[Year]"])["measures"] == ["Target Achievement %"]
+    # Kept when the reading's measure contains the named one.
+    assert corrected("Variance by store", measures=["Sales Variance"])["measures"] == [
+        "Sales Variance"]
+    assert corrected("Gross margin by category",
+                     measures=["Gross Margin %"])["measures"] == ["Gross Margin %"]
