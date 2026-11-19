@@ -144,3 +144,47 @@ def test_compose_leaves_ranking_of_growth_to_the_analysis():
                         "sort": {"by": {"x": 1}}, "top": 3,
                         "growth": {"mode": "range", "years": [2023, 2025]}})
     assert text == "Net Sales by DimStore[StoreName]"
+
+
+@pytest.mark.parametrize("period,today,expected", [
+    # "last month" was read as the current month (2026-11-19).
+    ("last_month", (2026, 11, 19), ("2026-10-01", "2026-10-31")),
+    ("last_month", (2026, 1, 5), ("2025-12-01", "2025-12-31")),
+    ("this_month", (2026, 11, 19), ("2026-11-01", "2026-11-19")),
+    ("last_quarter", (2026, 11, 19), ("2026-07-01", "2026-09-30")),
+    ("last_quarter", (2026, 2, 10), ("2025-10-01", "2025-12-31")),
+    ("this_quarter", (2026, 11, 19), ("2026-10-01", "2026-11-19")),
+    ("last_week", (2026, 11, 19), ("2026-11-09", "2026-11-15")),
+    ("year_to_date", (2026, 11, 19), ("2026-01-01", "2026-11-19")),
+    ({"last": 30, "unit": "days"}, (2026, 11, 19), ("2026-10-21", "2026-11-19")),
+    ({"last": 3, "unit": "months"}, (2026, 1, 5), ("2025-11-01", "2026-01-05")),
+    ({"last": 2, "unit": "week"}, (2026, 11, 19), ("2026-11-09", "2026-11-19")),
+])
+def test_relative_periods_are_computed_not_guessed(period, today, expected):
+    resolved = und.resolve_period(period, dt.date(*today))
+    assert (resolved["date_from"], resolved["date_to"]) == expected
+
+
+def test_relative_years_and_unknown_periods():
+    today = dt.date(2026, 11, 19)
+    assert und.resolve_period("last_year", today) == {"years": [2025]}
+    assert und.resolve_period({"last": 2, "unit": "years"}, today) == {"years": [2025, 2026]}
+    assert und.resolve_period("someday", today) is None
+    assert und.resolve_period({"last": 0, "unit": "days"}, today) is None
+
+
+def test_the_period_replaces_dates_the_model_wrote():
+    data = {"measures": ["Net Sales"], "period": "last_month",
+            "date_from": "2026-11-01", "date_to": "2026-11-30",
+            "filters": [{"column": "DimDate[MonthName]", "values": ["October"]},
+                        {"column": "DimStore[Region]", "values": ["Central"]}]}
+    data = und._apply_period(data, dt.date(2026, 11, 19))
+    assert und.compose(data) == ('Net Sales, where DimStore[Region] is "Central" and '
+                                 'DimDate[Date] from 2026-10-01 to 2026-10-31')
+
+
+def test_dates_written_as_filters_are_moved():
+    data = und._move_date_filters({"filters": [
+        {"date": "date_from", "value": "2026-10-01"},
+        {"date": "date_to", "value": "2026-10-31"}]})
+    assert data == {"filters": [], "date_from": "2026-10-01", "date_to": "2026-10-31"}

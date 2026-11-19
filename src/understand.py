@@ -40,6 +40,67 @@ def _vocabulary():
     return "\n".join(lines) + "\n\nVALUES OF TEXT COLUMNS:\n" + describe_catalog()
 
 
+NAMED_PERIODS = ("this_week", "last_week", "this_month", "last_month",
+                 "this_quarter", "last_quarter", "this_year", "last_year",
+                 "year_to_date")
+PERIOD_UNITS = ("days", "weeks", "months", "years")
+
+
+def _months_back(day, n):
+    """The first day of the month ``n`` months before ``day``'s month."""
+
+    index = day.year * 12 + day.month - 1 - n
+    return dt.date(index // 12, index % 12 + 1, 1)
+
+
+def resolve_period(period, today):
+    """Dates for a period relative to today, worked out here rather than by
+    the language model (it read "last month" as the current month).
+
+    ``period`` is a name from ``NAMED_PERIODS`` or ``{"last": N, "unit":
+    one of PERIOD_UNITS}`` (the last N units, the current one included).
+    Returns ``{"date_from", "date_to"}`` or ``{"years"}``, or ``None``."""
+
+    week = today - dt.timedelta(days=today.weekday())
+    month = today.replace(day=1)
+    quarter = _months_back(month, (today.month - 1) % 3)
+    if isinstance(period, str):
+        name = period.strip().lower().replace(" ", "_").replace("-", "_")
+        if name == "this_year":
+            return {"years": [today.year]}
+        if name == "last_year":
+            return {"years": [today.year - 1]}
+        spans = {
+            "this_week": (week, today),
+            "last_week": (week - dt.timedelta(days=7), week - dt.timedelta(days=1)),
+            "this_month": (month, today),
+            "last_month": (_months_back(month, 1), month - dt.timedelta(days=1)),
+            "this_quarter": (quarter, today),
+            "last_quarter": (_months_back(quarter, 3), quarter - dt.timedelta(days=1)),
+            "year_to_date": (dt.date(today.year, 1, 1), today),
+        }
+        if name not in spans:
+            return None
+        start, end = spans[name]
+        return {"date_from": start.isoformat(), "date_to": end.isoformat()}
+    if not isinstance(period, dict):
+        return None
+    try:
+        count = int(period.get("last"))
+    except (TypeError, ValueError):
+        return None
+    unit = str(period.get("unit") or "").strip().lower()
+    unit = unit if unit.endswith("s") else unit + "s"
+    if count < 1 or unit not in PERIOD_UNITS:
+        return None
+    if unit == "years":
+        return {"years": list(range(today.year - count + 1, today.year + 1))}
+    start = {"days": today - dt.timedelta(days=count - 1),
+             "weeks": week - dt.timedelta(days=7 * (count - 1)),
+             "months": _months_back(month, count - 1)}[unit]
+    return {"date_from": start.isoformat(), "date_to": today.isoformat()}
+
+
 def instructions(today=None):
     today = today or dt.date.today()
     return f"""You are the first step of a business-intelligence assistant for a retail \
@@ -55,16 +116,27 @@ choose the most likely meaning and record it in "assumptions".
 mapping in "assumptions".
 - When no measure is implied at all, use Net Sales and say so.
 
-TODAY: {today.isoformat()} ({calendar.day_name[today.weekday()]}). Resolve every \
-relative period against today into explicit years or dates. A span of the last \
-N periods includes the current one unless the user asks for complete periods.
+TODAY: {today.isoformat()} ({calendar.day_name[today.weekday()]}). Never \
+work out dates for a period relative to today: put it in "period" and leave \
+"years", "date_from" and "date_to" empty; the dates are computed from it. \
+Examples:
+  last month, the previous month, prev month -> "period": "last_month"
+  this month, month to date -> "period": "this_month"
+  last quarter -> "last_quarter"; this year -> "this_year"; last year -> "last_year"
+  year to date, YTD -> "period": "year_to_date"
+  last week -> "last_week"; this week -> "this_week"
+  the last 30 days, past 30 days -> "period": {{"last": 30, "unit": "days"}}
+  the last 3 months -> "period": {{"last": 3, "unit": "months"}}
+  the past two years -> "period": {{"last": 2, "unit": "years"}}
+Never write such a period as a filter (a MonthName, WeekNumber, Quarter or \
+Date filter would match that month or week in every year).
 
 THE MODEL:
 {_vocabulary()}
 
 Reply with JSON only, every field present:
-{{"measures": [], "breakdowns": [], "filters": [], "years": [],
-  "date_from": null, "date_to": null, "sort": null, "top": null,
+{{"period": null, "measures": [], "breakdowns": [], "filters": [],
+  "years": [], "date_from": null, "date_to": null, "sort": null, "top": null,
   "growth": null, "share": null, "holiday": null, "chart": null,
   "assumptions": [], "out_of_scope": false}}
 
@@ -78,10 +150,15 @@ some years or values.
 "filters": every non-date condition, as {{"column": "Table[Column]", "values": \
 [exact values from VALUES OF TEXT COLUMNS]}}; a measure threshold as \
 {{"measure": name, "operator": "gt|gte|lt|lte", "value": number}}.
-"years": the calendar years to include, as numbers, when the period is whole \
-years; "date_from" / "date_to": "YYYY-MM-DD" when it is a span of months, \
-weeks or days. Write the resolved years or dates here, never relative words. \
-Leave them empty when no period is asked.
+"period": a period relative to today: one of {list(NAMED_PERIODS)} \
+("last" or "previous" with one period is the complete period before the \
+current one: last month, previous quarter), or {{"last": N, "unit": \
+"days|weeks|months|years"}} for the last N units including the current one \
+(the past 30 days, the last two years); else null.
+"years": named calendar years to include, as numbers (2024, from 2022 to \
+2025); "date_from" / "date_to": "YYYY-MM-DD" for named dates or months (since \
+1 March 2025, in June 2026). Leave them empty when no period is asked or when \
+"period" is set.
 "sort": {{"by": measure or Table[Column], "direction": "asc|desc"}} or null; \
 "top": N for a top/bottom N, else null.
 "growth": only when they explicitly ask how something grew, changed, increased \
@@ -118,11 +195,55 @@ _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _names(items):
-    return [str(i).strip() for i in items or [] if str(i).strip()]
+    """Plain names; an item written as {"column": ...} or {"name": ...} too."""
+
+    names = []
+    for item in items or []:
+        if isinstance(item, dict):
+            item = item.get("column") or item.get("measure") or item.get("name") or ""
+        if str(item).strip():
+            names.append(str(item).strip())
+    return names
 
 
 def _join(words):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _move_date_filters(data):
+    """Put a period the model wrote into "filters" as
+    ``{"date": "date_from", "value": "YYYY-MM-DD"}`` where it belongs (it
+    was dropped, so "... for last month" lost its dates)."""
+
+    kept = []
+    for item in data.get("filters") or []:
+        key = item.get("date") if isinstance(item, dict) else None
+        value = str(item.get("value") or "").strip() if key else ""
+        if key in ("date_from", "date_to") and _DAY.match(value):
+            if not str(data.get(key) or "").strip():
+                data[key] = value
+            continue
+        kept.append(item)
+    if isinstance(data.get("filters"), list):
+        data["filters"] = kept
+    return data
+
+
+def _apply_period(data, today):
+    """Replace the period's years or dates with the computed ones."""
+
+    resolved = resolve_period(data.get("period"), today)
+    if resolved is None:
+        return data
+    data["years"] = resolved.get("years", [])
+    data["date_from"] = resolved.get("date_from")
+    data["date_to"] = resolved.get("date_to")
+    # A date filter the model also wrote for the period would contradict it.
+    data["filters"] = [
+        item for item in data.get("filters") or []
+        if not (isinstance(item, dict)
+                and str(item.get("column") or "").startswith("DimDate["))]
+    return data
 
 
 def compose(data):
@@ -148,6 +269,8 @@ def compose(data):
             conditions.append(f"{item['measure']} {_OPERATORS[item['operator']]} "
                               f"{item.get('value')}")
     years = sorted({y for y in (_year(v) for v in data.get("years") or []) if y})
+    if any(_DAY.match(str(data.get(k) or "").strip()) for k in ("date_from", "date_to")):
+        years = []  # the date range is the more exact period
     if isinstance(data.get("growth"), dict):
         years = []  # the growth calculation sets its own years
     if len(years) > 1 and years == list(range(years[0], years[-1] + 1)):
@@ -200,7 +323,8 @@ def understand(question, chat, model, today=None):
     messages = [{"role": "system", "content": instructions(today)},
                 {"role": "user", "content": str(question)}]
     try:
-        data = _parse(chat(model, messages))
+        data = _apply_period(
+            _move_date_filters(_parse(chat(model, messages))), today)
     except (ValueError, TypeError) as exc:
         raise ValueError(f"unreadable understanding reply: {exc}") from exc
     if data.get("out_of_scope"):
