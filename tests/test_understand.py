@@ -455,3 +455,16 @@ def test_a_measure_named_by_its_model_name_replaces_another():
         "Sales Variance"]
     assert corrected("Gross margin by category",
                      measures=["Gross Margin %"])["measures"] == ["Gross Margin %"]
+
+
+@pytest.mark.parametrize("question", [
+    "Give me revenue against Target for the last three years by periods",
+    "Net sales per period in 2025", "Gross profit period by period"])
+def test_by_periods_means_by_month(question):
+    data = corrected(question, breakdowns=["DimDate[Year]"])
+    assert data["breakdowns"] == ["DimDate[YearMonth]"]
+
+
+def test_a_named_period_is_not_a_breakdown():
+    assert corrected("Net sales for the period 2024 to 2025",
+                     breakdowns=[])["breakdowns"] == []

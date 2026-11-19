@@ -135,6 +135,9 @@ DEFINITIONS (use them as written):
 Gross Margin %
   how many customers, number of customers -> "measures": ["distinct customers"]
   trend, over time -> "breakdowns": ["DimDate[YearMonth]"], "growth": null
+  by period, per period, by periods (a period is a month) -> "breakdowns": \
+["DimDate[YearMonth]"]
+  revenue against target, sales vs target -> "measures": ["Net Sales", "Sales Target"]
   day of the week, weekday (which weekday, by weekday) -> "breakdowns": \
 ["DimDate[DayName]"]
   weekends vs weekdays, weekday and weekend -> "breakdowns": ["DimDate[IsWeekend]"]
@@ -324,6 +327,10 @@ _NUMBER_WORDS = {w: i for i, w in enumerate(
 _LAST_N = re.compile(
     r"\b(?:last|past|previous|prior)\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS)
     + r")\s+((?:complete|full|whole)\s+)?(days?|weeks?|months?|years?)\b", re.I)
+_BY_PERIOD = re.compile(
+    r"\b(?:by|per|each|every|for each|across|over the)\s+(?:the\s+)?(?:accounting\s+)?"
+    r"periods?\b|\bperiod by period\b|\bperiod[- ]wise\b|\bperiodic(?:ally)?\b",
+    re.I)
 _RELATIVE_WORDS = re.compile(
     r"\b(?:this|last|past|previous|prev|prior|current|ago|to date|ytd|mtd|qtd|"
     r"recent|recently|lately|so far|yesterday|today|latest)\b", re.I)
@@ -615,6 +622,13 @@ def _correct(data, question, today=None):
             if named and not isinstance(data.get("share"), dict) and not any(
                     n.lower() in m or m in n.lower() for n in named for m in reading):
                 data["measures"] = named
+
+    # "by periods" means by month ("revenue against target for the last
+    # three years by periods" came back by Year; user, 2026-11-20).
+    if _BY_PERIOD.search(text):
+        breakdowns = [b for b in breakdowns if not _name(b).startswith("DimDate[")
+                      or _is_column(_name(b), "DimDate[IsWeekend]")]
+        breakdowns.append("DimDate[YearMonth]")
 
     # "Which brand grew the most between 2025 and 2026?" came back as Gross
     # Margin % with no breakdown: the column asked about is kept, and a
