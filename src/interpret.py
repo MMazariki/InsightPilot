@@ -407,6 +407,31 @@ _MONTH_OF_YEAR = re.compile(
 _YEAR_FIELDS = {"Year", "YearMonth", "Date"}
 
 
+def _month_of_year(plan):
+    """The question asks for the month of the year but the plan groups by
+    YearMonth ("Net sales by month of the year", 71 rows instead of 12,
+    when the understanding step read it as a YearMonth breakdown): group by
+    the month name instead."""
+
+    groups = plan.get("group_by") or []
+    year_month = {"table": "DimDate", "column": "YearMonth"}
+    if year_month not in groups:
+        return plan
+    month = {"table": "DimDate", "column": "MonthName"}
+    new_groups = []
+    for g in groups:
+        g = month if g == year_month else g
+        if g not in new_groups:
+            new_groups.append(g)
+    order_by = []
+    for item in plan.get("order_by") or []:
+        if item.get("field") == "DimDate[YearMonth]":
+            item = dict(item, field="DimDate[MonthName]")
+        if item not in order_by:
+            order_by.append(item)
+    return dict(plan, group_by=new_groups, order_by=order_by)
+
+
 def _months_per_year(plan, question):
     """With several years of data, "net sales by month" grouped by month
     name adds every year's March together. Unless the question asks for the
@@ -414,7 +439,7 @@ def _months_per_year(plan, question):
     filter without a year is kept but noted."""
 
     if question and _MONTH_OF_YEAR.search(question):
-        return plan, None
+        return _month_of_year(plan), None
     groups = plan.get("group_by") or []
     filters = plan.get("filters") or []
     has_year = any(g["table"] == "DimDate" and g["column"] in _YEAR_FIELDS

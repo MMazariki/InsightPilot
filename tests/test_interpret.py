@@ -418,3 +418,17 @@ def test_breakdowns_read_by_the_understanding_step_are_kept(question, asked, exp
     plan = _plan([], group_by=[{"table": "DimDate", "column": column}])
     fixed, _ = normalize_plan(plan, question, asked_breakdowns=asked)
     assert [g["column"] for g in fixed["group_by"]] == expected
+
+
+@pytest.mark.parametrize("question,expected", [
+    # Read as a YearMonth breakdown by the understanding step: 71 rows.
+    ("Net sales by month of the year", ["MonthName"]),
+    ("Seasonality of net sales", ["MonthName"]),
+    ("Net sales by month", ["YearMonth"]),
+])
+def test_month_of_year_regroups_year_month(question, expected):
+    plan = _plan([], group_by=[{"table": "DimDate", "column": "YearMonth"}],
+                 order_by=[{"field": "DimDate[YearMonth]", "direction": "asc"}])
+    fixed, _ = normalize_plan(plan, question, asked_breakdowns=["DimDate[YearMonth]"])
+    assert [g["column"] for g in fixed["group_by"]] == expected
+    assert fixed["order_by"][0]["field"] == f"DimDate[{expected[0]}]"
