@@ -398,3 +398,23 @@ def test_agent_sends_today_with_the_question():
     except ValueError:
         pass
     assert "TODAY:" in seen["instructions"]
+
+
+@pytest.mark.parametrize("question,asked,expected", [
+    # The understanding step's breakdowns count as asked (any spelling).
+    ("Net sales per mnth", ["DimDate[MonthName]"], ["YearMonth"]),
+    ("Net sales by weekday", ["DimDate[DayName]"], ["DayName"]),
+    # "by month" over several years: each month of each year.
+    ("Net sales by month", ["DimDate[MonthName]"], ["YearMonth"]),
+    # "month of the year" in the user's own words keeps the month name.
+    ("Net sales by month of the year", ["DimDate[MonthName]"], ["MonthName"]),
+    # Not asked by either: dropped as before.
+    ("Units sold by category in 2025", ["DimProduct[Category]"], []),
+])
+def test_breakdowns_read_by_the_understanding_step_are_kept(question, asked, expected):
+    column = expected[0] if expected and expected[0] != "YearMonth" else "MonthName"
+    if asked == ["DimDate[DayName]"]:
+        column = "DayName"
+    plan = _plan([], group_by=[{"table": "DimDate", "column": column}])
+    fixed, _ = normalize_plan(plan, question, asked_breakdowns=asked)
+    assert [g["column"] for g in fixed["group_by"]] == expected

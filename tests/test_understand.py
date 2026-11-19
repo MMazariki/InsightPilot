@@ -217,3 +217,20 @@ def test_a_date_filter_repeating_the_range_end_is_dropped():
         "filters": [{"column": "DimDate[Date]", "values": ["2025-03-01"]},
                     {"column": "DimDate[Date]", "values": ["2025-12-25"]}]})
     assert data["filters"] == [{"column": "DimDate[Date]", "values": ["2025-12-25"]}]
+
+
+def test_a_month_breakdown_read_by_the_understanding_step_is_kept():
+    # "Net sales by month" was answered as one total: the composed request
+    # names DimDate[MonthName], which the unasked-time check did not see.
+    plan = {"metrics": [{"alias": "Net Sales",
+                         "expression": {"kind": "measure", "name": "Net Sales"}}],
+            "group_by": [{"table": "DimDate", "column": "MonthName"}],
+            "filters": [{"type": "column", "table": "DimDate", "column": "Year",
+                         "operator": "eq", "value": 2026}],
+            "order_by": [], "limit": None}
+    a, seen = agent(reading(request=None, measures=["Net Sales"],
+                            breakdowns=["DimDate[MonthName]"], years=[2026]),
+                    [json.dumps(plan)])
+    a.ask("Revenue per mnth this yr")
+    assert a.last_result["kind"] == "answer"
+    assert "'DimDate'[MonthName]" in a.powerbi.queries[-1]

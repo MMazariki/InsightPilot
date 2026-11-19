@@ -340,7 +340,7 @@ def readable(request):
 
 def understand(question, chat, model, today=None):
     """Return the reading of ``question``:
-    ``{"request", "assumptions", "chart", "spec", "out_of_scope"}``.
+    ``{"request", "assumptions", "chart", "spec", "breakdowns", "out_of_scope"}``.
     ``spec`` is the growth / share / holiday-period dict for
     ``src.analysis.adjust_plan`` (or ``None``). Raises ``ValueError`` when
     the model's reply cannot be read (the caller then plans the question as
@@ -367,6 +367,7 @@ def understand(question, chat, model, today=None):
     spec, notes = to_spec(data, today)
     return {"request": request, "assumptions": assumptions + notes,
             "chart": chart, "spec": spec,
+            "breakdowns": _names(data.get("breakdowns")),
             "out_of_scope": bool(data.get("out_of_scope"))}
 
 

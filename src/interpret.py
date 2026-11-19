@@ -574,13 +574,31 @@ def _drop_unasked_time_groups(plan, question):
             + " (not asked)")
 
 
-def normalize_plan(plan, question=None):
+def _breakdown_words(names):
+    """"DimDate[MonthName]" -> "month name": breakdowns as words."""
+
+    words = []
+    for name in names or ():
+        column = re.sub(r"^\s*\w+\[([^\]]+)\]\s*$", r"\1", str(name))
+        words.append(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", column).lower())
+    return " ".join(words)
+
+
+def normalize_plan(plan, question=None, asked_breakdowns=None):
     """Fix plan shapes that cannot answer what was asked. Returns
-    ``(plan, notes)``; the plan is re-validated by the caller."""
+    ``(plan, notes)``; the plan is re-validated by the caller.
+
+    ``question`` is the user's own wording. ``asked_breakdowns``: the
+    breakdowns the understanding step read from it (any spelling or
+    language); a time grouping among them counts as asked. They are not
+    used for the month-of-year choice: "by month" and "by month of the
+    year" are both read as a MonthName breakdown."""
 
     notes = []
     plan = _percent_aliases(plan)
-    plan, unasked = _drop_unasked_time_groups(plan, question)
+    asked = " ".join(filter(None, [question or "",
+                                   _breakdown_words(asked_breakdowns)]))
+    plan, unasked = _drop_unasked_time_groups(plan, asked or None)
     if unasked:
         notes.append(unasked)
     plan, recounted = _count_orders(plan)

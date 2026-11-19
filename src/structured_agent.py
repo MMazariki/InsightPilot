@@ -509,8 +509,13 @@ class StructuredPlanningAgent:
             from evaluation.query_plan_validator import validate_query_plan
             from src.interpret import normalize_plan
 
+            # The user's own wording, plus the breakdowns the understanding
+            # step read (the composed request names "DimDate[MonthName]",
+            # which the time-word checks do not see as "month": "Net sales
+            # by month" lost its breakdown).
             fixed, plan_notes = normalize_plan(
-                plan, planning_question if understood else question)
+                plan, question,
+                asked_breakdowns=understood.get("breakdowns") if understood else None)
             if spec and (spec.get("period") or spec.get("growth")):
                 # Their own date handling replaces the month rules.
                 plan_notes = [n for n in plan_notes
