@@ -207,7 +207,7 @@ def test_complete_periods_leave_out_the_current_one(period, expected):
 def test_prompt_keeps_the_period_beside_a_time_breakdown():
     # "Gross profit in the past two years by year" lost its years.
     text = und.instructions(TODAY)
-    assert "never replaces the period" in text
+    assert "the breakdown alone is not a period" in text
     assert "same as the digit" in text
 
 
@@ -234,3 +234,14 @@ def test_a_month_breakdown_read_by_the_understanding_step_is_kept():
     a.ask("Revenue per mnth this yr")
     assert a.last_result["kind"] == "answer"
     assert "'DimDate'[MonthName]" in a.powerbi.queries[-1]
+
+
+def test_a_holiday_drops_the_month_the_model_wrote_for_it():
+    data = und._apply_period({
+        "holiday": {"name": "ramadan", "year": 2024}, "period": "this_month",
+        "filters": [{"column": "DimDate[YearMonth]", "values": ["2024-04-01"]},
+                    {"column": "DimDate[Year]", "values": ["2024"]},
+                    {"column": "DimStore[Region]", "values": ["Central"]}]},
+        dt.date(2026, 11, 19))
+    assert data["period"] is None
+    assert [f["column"] for f in data["filters"]] == ["DimDate[Year]", "DimStore[Region]"]

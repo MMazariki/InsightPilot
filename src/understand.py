@@ -137,15 +137,22 @@ Examples:
   the last 30 days, past 30 days -> "period": {{"last": 30, "unit": "days"}}
   the last 3 months -> "period": {{"last": 3, "unit": "months"}}
   the past two years -> "period": {{"last": 2, "unit": "years"}}
-  gross profit by year for the last two years -> "breakdowns": ["DimDate[Year]"], \
-"period": {{"last": 2, "unit": "years"}}
 A period with a named month, date or year is not relative: leave "period" null:
   in June 2026 -> "date_from": "2026-06-01", "date_to": "2026-06-30"
   since 1 March 2025 -> "date_from": "2025-03-01" (no filter, no years)
   in 2024 -> "years": [2024]
-A number written as a word (two, three, twelve) is the same as the digit. A \
-breakdown by Year, month or week never replaces the period: when both are \
-asked, set both.
+A time breakdown (by month, monthly, by year, per week, each quarter) and a \
+period are separate: the breakdown alone is not a period; with a period word \
+(this, last, past, previous, ago, to date) set both. A number written as a \
+word (two, three, twelve) is the same as the digit:
+  net sales by month -> "breakdowns": ["DimDate[YearMonth]"], "period": null
+  monthly units sold in 2025 -> "breakdowns": ["DimDate[YearMonth]"], "years": [2025]
+  gross profit by year for the last two years -> "breakdowns": ["DimDate[Year]"], \
+"period": {{"last": 2, "unit": "years"}}
+  cost by year for the past three years -> "breakdowns": ["DimDate[Year]"], \
+"period": {{"last": 3, "unit": "years"}}
+  net sales by month this year -> "breakdowns": ["DimDate[YearMonth]"], \
+"period": "this_year"
 Never write such a period as a filter (a MonthName, WeekNumber, Quarter or \
 Date filter would match that month or week in every year).
 
@@ -259,6 +266,18 @@ def _move_date_filters(data):
 def _apply_period(data, today):
     """Replace the period's years or dates with the computed ones."""
 
+    holiday = data.get("holiday")
+    if isinstance(holiday, dict) and holiday.get("name"):
+        # The holiday's own dates are applied later (src/analysis.py); a
+        # month the model also wrote for it would cut it ("Orders in Ramadan
+        # 2024" came with YearMonth = 2024-04, losing Ramadan's March days).
+        data["period"] = None
+        data["filters"] = [
+            item for item in data.get("filters") or []
+            if not (isinstance(item, dict)
+                    and str(item.get("column") or "").startswith("DimDate[")
+                    and item.get("column") != "DimDate[Year]")]
+        return data
     resolved = resolve_period(data.get("period"), today)
     if resolved is None:
         return data
