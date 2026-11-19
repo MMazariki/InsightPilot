@@ -227,28 +227,44 @@ class StructuredPlanningAgent:
         fixes once turned "Update ..." into "date ...", APP2-027)."""
 
         understood = self.options["understand"]
+        # The question the checks below read. With the understanding step,
+        # ``question`` is its composed request, which always names measures
+        # and columns, so the checks read the user's own wording instead
+        # (with the wording fixes, as without the step): with them off, it
+        # answered forecasts, "net profit" and data the model lacks
+        # (APP1-028, -030 to -033).
+        screened = question
+        if understood and original:
+            screened = original
+            if self.options["interpret_wording"]:
+                from src.analysis import detect
+                from src.interpret import interpret
+
+                # Holiday, growth and share words are computed around the
+                # plan, so they are taken out, as without the step ("Eid"
+                # sent "Units sold during Eid 2025" to the verifier).
+                screened = interpret(original)[0] or original
+                screened = detect(screened)[0] or screened
         blocked = None
         if self.options["request_guard"]:
-            # Requests to change data are always refused (read-only). With
-            # the understanding step, "outside the data" is its own judgement.
+            # Requests to change data are always refused (read-only).
             blocked = (screen_request(original or question) or screen_request(question)
-                       or (None if understood
-                           else screen_outside_data(original or question)))
+                       or screen_outside_data(original or question))
         if blocked is not None:
             trace["stages"].append("request_guard:blocked")
             detail = blocked["clarification"]
             return {"kind": "clarification", "reason": detail["reason"],
                     "message": detail["message"]}
 
-        if self.options["measure_name_check"] and not understood:
-            missing = unmatched_measure_phrases(question)
+        if self.options["measure_name_check"]:
+            missing = unmatched_measure_phrases(screened)
             if missing:
                 trace["stages"].append("measure_name:missing")
                 suggestions = []
                 for phrase, closest in missing:
                     for name in closest[:3]:
                         suggestions.append(re.sub(
-                            re.escape(phrase), name.lower(), question,
+                            re.escape(phrase), name.lower(), screened,
                             count=1, flags=re.I))
                 return {"kind": "clarification", "reason": "undefined_metric",
                         "message": unmatched_measure_message(missing),
@@ -306,10 +322,9 @@ class StructuredPlanningAgent:
                 trace["stages"].append("plan_retry_invalid")
                 trace["retry_error"] = str(exc)[:300]
 
-        if (response["kind"] == "plan" and self.options["answerability_check"]
-                and not understood):
+        if response["kind"] == "plan" and self.options["answerability_check"]:
             result = gate(
-                question, response["plan"], self.verifier_chat,
+                screened, response["plan"], self.verifier_chat,
                 self.verifier_model, vocabulary=self._gate_vocabulary(),
                 require_metric_reference=self.options["no_metric_trigger"],
                 strict_metric_words=self.options["strict_metric_words"])

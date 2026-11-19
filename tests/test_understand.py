@@ -77,7 +77,8 @@ def test_the_planner_gets_the_explicit_request_not_the_raw_wording():
 def test_planner_clarification_is_retried_as_a_plan():
     clar = json.dumps({"clarification": {"reason": "ambiguous",
                                          "message": "Which measure?"}})
-    a, _ = agent(reading(), [clar, json.dumps(PLAN)])
+    a, _ = agent(reading(), [clar, json.dumps(PLAN),
+                         json.dumps({"faithful": True, "reason": "ok"})])
     a.ask("how are we doing lately")
     assert a.last_result["kind"] == "answer"
     assert "plan_instead_of_clarification" in a.last_trace["stages"]
@@ -230,7 +231,7 @@ def test_a_month_breakdown_read_by_the_understanding_step_is_kept():
             "order_by": [], "limit": None}
     a, seen = agent(reading(request=None, measures=["Net Sales"],
                             breakdowns=["DimDate[MonthName]"], years=[2026]),
-                    [json.dumps(plan)])
+                    [json.dumps(plan), json.dumps({"faithful": True, "reason": "ok"})])
     a.ask("Revenue per mnth this yr")
     assert a.last_result["kind"] == "answer"
     assert "'DimDate'[MonthName]" in a.powerbi.queries[-1]
@@ -245,3 +246,122 @@ def test_a_holiday_drops_the_month_the_model_wrote_for_it():
         dt.date(2026, 11, 19))
     assert data["period"] is None
     assert [f["column"] for f in data["filters"]] == ["DimDate[Year]", "DimStore[Region]"]
+
+
+# Corrections of readings from the user's own words (2026-11-19).
+
+def corrected(question, **fields):
+    data = {"measures": ["Net Sales"], "breakdowns": [], "filters": [],
+            "years": [], "growth": None, "share": None, "holiday": None,
+            "period": None, **fields}
+    return und._correct(und._apply_period(
+        und._holiday_from_words(data, question), TODAY), question, TODAY)
+
+
+def test_compare_two_years_is_not_growth():
+    data = corrected("Compare net sales in 2024 and 2025",
+                     growth={"mode": "yoy", "years": [2024, 2025]})
+    assert data["growth"] is None and data["years"] == [2024, 2025]
+    assert "DimDate[Year]" in data["breakdowns"]
+
+
+def test_trend_is_not_growth_but_growth_words_keep_it():
+    assert corrected("Profit trend over time",
+                     growth={"mode": "yoy"})["growth"] is None
+    assert corrected("Net sales growth year over year",
+                     growth={"mode": "yoy"})["growth"] == {"mode": "yoy"}
+
+
+@pytest.mark.parametrize("question, value", [
+    ("Gross profit at weekends in 2025", True),
+    ("How many orders were placed on weekdays in 2024?", False),
+])
+def test_weekends_or_weekdays_alone_filter_the_weekend_flag(question, value):
+    data = corrected(question, breakdowns=["DimDate[IsWeekend]"], years=[2025])
+    assert data["breakdowns"] == []
+    assert {"column": "DimDate[IsWeekend]", "values": [value]} in data["filters"]
+    assert "DimDate[IsWeekend] is " + str(value).lower() in und.compose(data)
+
+
+def test_weekend_versus_weekday_is_a_breakdown():
+    data = corrected("Weekend versus weekday gross profit in 2025",
+                     filters=[{"column": "DimDate[IsWeekend]", "values": [True]}])
+    assert data["breakdowns"] == ["DimDate[IsWeekend]"] and data["filters"] == []
+
+
+def test_by_weekdays_stays_the_day_names():
+    data = corrected("Net sales by weekdays", breakdowns=["DimDate[DayName]"])
+    assert data["breakdowns"] == ["DimDate[DayName]"] and data["filters"] == []
+
+
+def test_one_named_year_is_not_a_breakdown_or_a_repeated_filter():
+    data = corrected("How many customers bought something in 2025?",
+                     breakdowns=["DimDate[Year]"], years=[2025],
+                     filters=[{"column": "DimDate[Year]", "values": ["2025"]}])
+    assert data["breakdowns"] == [] and data["filters"] == []
+    assert corrected("Net sales by year in 2025", breakdowns=["DimDate[Year]"],
+                     years=[2025])["breakdowns"] == ["DimDate[Year]"]
+
+
+@pytest.mark.parametrize("question, measure", [
+    ("What was the average selling price in 2024?", "Net Sales / Units Sold"),
+    ("Average unit price by category", "Gross Sales / Units Sold"),
+    ("Average order value by region", "Net Sales / Orders"),
+    ("Units per order by channel", "Units Sold / Orders"),
+])
+def test_derived_measures_are_read_the_same_way_every_time(question, measure):
+    assert corrected(question, measures=["Gross Sales"])["measures"] == [measure]
+
+
+def test_share_value_and_measure_come_from_the_words():
+    data = corrected("Delivery share of net sales by year",
+                     breakdowns=["DimDate[Year]", "FactSales[Channel]"],
+                     share={"value": "FactSales[Channel]"})
+    assert data["share"]["value"] == "Delivery"
+    data = corrected("In-Store share of orders by year",
+                     measures=["Net Sales / Orders"], share={"value": None})
+    assert data["measures"] == ["Orders"] and data["share"]["value"] == "In-Store"
+
+
+def test_past_n_years_is_read_when_the_model_leaves_the_period_out():
+    data = corrected("Gross profit in the past two years by year",
+                     breakdowns=["DimDate[Year]"],
+                     growth={"mode": "yoy", "years": [2025, 2026]})
+    assert data["growth"] is None and data["years"] == [2025, 2026]
+    assert corrected("Net sales for the last 3 full months")["date_to"] == "2026-10-31"
+
+
+def test_holiday_named_in_the_words_and_its_month_breakdown_dropped():
+    data = corrected("Units sold during Eid 2025",
+                     breakdowns=["DimDate[YearMonth]"], years=[2025])
+    assert data["holiday"] == {"name": "eid", "year": 2025}
+    assert data["breakdowns"] == []
+
+
+def test_missed_target_most_is_lowest_achievement():
+    data = corrected("Which category missed its target the most in 2026?",
+                     measures=["FactTarget[Variance]"])
+    assert data["measures"] == ["Target Achievement %"]
+    assert data["sort"] == {"by": "Target Achievement %", "direction": "asc"}
+
+
+def test_top_n_ranks_by_a_measure_not_a_column():
+    text = und.compose({"measures": ["Gross Profit"], "breakdowns": ["DimDate[DayName]"],
+                        "top": 1, "sort": {"by": "DimDate[DayName]", "direction": "desc"}})
+    assert text.endswith("top 1 by Gross Profit (descending)")
+
+
+def test_the_checks_read_the_users_words_with_the_understanding_step():
+    # A forecast read as next year's sales is declined by the verifier.
+    a, seen = agent(reading(), [json.dumps(PLAN), json.dumps(
+        {"faithful": False, "reason": "a forecast"})])
+    a.ask("What will cost be next year?")
+    assert a.last_result["kind"] == "declined" and a.powerbi.queries == []
+    assert "answerability:blocked" in a.last_trace["stages"]
+
+
+def test_net_profit_is_declined_with_the_understanding_step():
+    a, seen = agent(reading(), [])
+    a.ask("What is the net profit by year?")
+    assert "measure_name:missing" in a.last_trace["stages"]
+    assert seen["planned"] == [] and a.powerbi.queries == []

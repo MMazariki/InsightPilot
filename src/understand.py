@@ -125,6 +125,27 @@ choose the most likely meaning and record it in "assumptions".
 mapping in "assumptions".
 - When no measure is implied at all, use Net Sales and say so.
 
+DEFINITIONS (use them as written):
+  average order value, AOV, basket value, sales per order -> "measures": \
+["Net Sales / Orders"]
+  basket size, units per order, items per order -> "measures": ["Units Sold / Orders"]
+  average selling price, ASP -> "measures": ["Net Sales / Units Sold"]
+  average unit price, unit price, average price -> "measures": ["Gross Sales / Units Sold"]
+  profit (without net or gross) -> Gross Profit; profit margin, profitability -> \
+Gross Margin %
+  how many customers, number of customers -> "measures": ["distinct customers"]
+  trend, over time -> "breakdowns": ["DimDate[YearMonth]"], "growth": null
+  day of the week, weekday (which weekday, by weekday) -> "breakdowns": \
+["DimDate[DayName]"]
+  weekends vs weekdays, weekday and weekend -> "breakdowns": ["DimDate[IsWeekend]"]
+  on weekends, at weekends -> "filters": [{{"column": "DimDate[IsWeekend]", \
+"values": [true]}}]
+  on weekdays (against weekends) -> "filters": [{{"column": "DimDate[IsWeekend]", \
+"values": [false]}}]
+  compare net sales in 2024 and 2025, orders in 2021 versus 2023 -> \
+"breakdowns": ["DimDate[Year]"], "years": [2024, 2025], "growth": null \
+(the values side by side; growth only when they ask how much it grew or changed)
+
 TODAY: {today.isoformat()} ({calendar.day_name[today.weekday()]}). Never \
 work out dates for a period relative to today: put it in "period" and leave \
 "years", "date_from" and "date_to" empty; the dates are computed from it. \
@@ -292,6 +313,211 @@ def _apply_period(data, today):
     return data
 
 
+_GROWTH_WORDS = re.compile(
+    r"\b(?:grow|grows|grew|grown|growth|growing|chang(?:e|es|ed|ing)|"
+    r"increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|"
+    r"rose|risen|rise|rises|fell|fall|falls|drop(?:s|ped)?|yoy|"
+    r"year[- ](?:over|on)[- ]year|improv(?:e|ed|ement))\b", re.I)
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+_NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+_LAST_N = re.compile(
+    r"\b(?:last|past|previous|prior)\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS)
+    + r")\s+((?:complete|full|whole)\s+)?(days?|weeks?|months?|years?)\b", re.I)
+_WEEKEND = re.compile(r"\bweek[- ]?ends?\b", re.I)
+# Plural "weekdays" (not "by weekdays", the day names) or "on a weekday".
+_WEEKDAYS = re.compile(r"(?<!by )(?<!per )(?<!each )\bweek[- ]?days\b|"
+                       r"\b(?:on|at|during) (?:a )?weekday\b", re.I)
+_BY_YEAR = re.compile(r"\b(?:by|per|each|every|which) years?\b|\byearly\b|"
+                      r"\bannual(?:ly)?\b|\byear by year\b", re.I)
+# Derived measures the model has no measure for, read the same way every
+# time (the understanding model wrote Gross Sales / Units Sold for "average
+# selling price", and Net Sales for "average order value").
+DERIVED = [
+    (re.compile(r"\b(?:average|avg\.?) selling prices?\b|\basp\b|"
+                r"\bnet (?:unit )?prices? per unit\b", re.I), "Net Sales / Units Sold"),
+    (re.compile(r"\b(?:average |avg\.? )?unit prices?\b|\baverage (?:item )?prices?\b|"
+                r"\bprices? per (?:unit|item|piece)\b", re.I), "Gross Sales / Units Sold"),
+    (re.compile(r"\b(?:average|avg\.?) order values?\b|\baov\b|\bbasket value\b|"
+                r"\b(?:net sales|sales|revenue) per order\b|\baverage ticket\b", re.I),
+     "Net Sales / Orders"),
+    (re.compile(r"\bbasket size\b|\b(?:units|items) per order\b", re.I),
+     "Units Sold / Orders"),
+]
+
+
+_TARGET_RANK = re.compile(
+    r"\b(?:(missed|fell short of|was furthest below|under-?performed)|"
+    r"(?:beat|exceeded|was furthest above|outperformed))"
+    r" (?:its |their |the )?targets?", re.I)
+_HOLIDAY_WORDS = [
+    (re.compile(r"\bramadh?an\b", re.I), "ramadan"),
+    (re.compile(r"\beid\b", re.I), "eid"),
+    (re.compile(r"\b(?:saudi )?national day\b", re.I), "national day"),
+    (re.compile(r"\bwhite friday\b", re.I), "white friday"),
+]
+
+
+def _holiday_from_words(data, question):
+    """The holiday named in the question when the model left it out
+    ("Units sold during Eid 2025" came back as all of 2025 by month)."""
+
+    holiday = data.get("holiday")
+    if isinstance(holiday, dict) and holiday.get("name"):
+        return data
+    text = str(question or "")
+    for pattern, name in _HOLIDAY_WORDS:
+        if pattern.search(text):
+            years = _YEAR.findall(text)
+            data["holiday"] = {"name": name, "year": int(years[0]) if years else None}
+            break
+    return data
+
+
+_SHARE_OF = re.compile(
+    r"\b(?:share|percentage|percent|proportion|portion|contribution|mix) of "
+    r"(?:the )?(?:total )?([a-z% ]+?)(?=\s+(?:by|in|for|per|across|from|during)\b|"
+    r"[?.!]|$)", re.I)
+
+
+def _measure_named(words):
+    """The model measure written as ``words`` ("orders" -> "Orders")."""
+
+    wanted = re.sub(r"\s+", " ", str(words or "")).strip().lower()
+    for table in load_model()["Tables"]:
+        for measure in table.get("Measures", []):
+            if measure["Name"].lower() in (wanted, wanted.rstrip("s")):
+                return measure["Name"]
+    return None
+
+
+def _is_column(name, column):
+    return str(name).replace("'", "").replace(" ", "").lower() == column.lower()
+
+
+def _name(item):
+    """The column of a breakdown or filter item ("" for a measure filter)."""
+
+    if isinstance(item, dict):
+        return str(item.get("column") or "")
+    return str(item or "")
+
+
+def _correct(data, question, today=None):
+    """Fix readings the language model gets wrong from time to time, from
+    the user's own words (live checks 2026-11-19)."""
+
+    text = str(question or "")
+    breakdowns = data.get("breakdowns") if isinstance(data.get("breakdowns"), list) else []
+    filters = data.get("filters") if isinstance(data.get("filters"), list) else []
+
+    # "Compare net sales in 2024 and 2025" and "Profit trend over time" were
+    # read as growth: without a growth word, the values are shown as asked.
+    growth = data.get("growth")
+    if isinstance(growth, dict) and not _GROWTH_WORDS.search(text):
+        data["growth"] = None
+        named = sorted({int(y) for y in _YEAR.findall(text)})
+        if len(named) >= 2:
+            data["years"] = named
+            if not any(_is_column(b, "DimDate[Year]") for b in _names(breakdowns)):
+                breakdowns = breakdowns + ["DimDate[Year]"]
+
+    # "Gross profit in the past two years by year" came back with no period
+    # (its years were written as growth): "the last/past N units" is read
+    # from the words when the model left the period out.
+    relative = _LAST_N.search(text)
+    if relative and today is not None and not data.get("period") \
+            and not isinstance(data.get("growth"), dict):
+        count = relative.group(1).lower()
+        count = int(count) if count.isdigit() else _NUMBER_WORDS[count]
+        period = {"last": count, "unit": relative.group(3).lower(),
+                  "complete": bool(relative.group(2))}
+        resolved = resolve_period(period, today)
+        if resolved:
+            data["period"] = period
+            data["years"] = resolved.get("years", [])
+            data["date_from"] = resolved.get("date_from")
+            data["date_to"] = resolved.get("date_to")
+            filters = [f for f in filters if not _name(f).startswith("DimDate[")]
+
+    # "at weekends" / "on weekdays" alone is a filter on the weekend flag;
+    # weekends against weekdays is a breakdown by it.
+    def drop(items, *columns):
+        return [item for item in items
+                if not any(_is_column(_name(item), c) for c in columns)]
+
+    weekend = bool(_WEEKEND.search(text))
+    if weekend and re.search(r"\bweek[- ]?days?\b", text, re.I):
+        filters = drop(filters, "DimDate[IsWeekend]", "DimDate[DayName]")
+        breakdowns = drop(breakdowns, "DimDate[IsWeekend]", "DimDate[DayName]")
+        breakdowns.append("DimDate[IsWeekend]")
+    elif weekend or _WEEKDAYS.search(text):
+        breakdowns = drop(breakdowns, "DimDate[IsWeekend]",
+                          *([] if weekend else ["DimDate[DayName]"]))
+        filters = drop(filters, "DimDate[IsWeekend]", "DimDate[DayName]")
+        filters.append({"column": "DimDate[IsWeekend]", "values": [weekend]})
+
+    # One named year is a filter, not a breakdown ("... in 2025" came back
+    # broken down by Year as well), and a Year filter repeating "years".
+    years = {y for y in (_year(v) for v in data.get("years") or []) if y}
+    if len(years) == 1 and not _BY_YEAR.search(text):
+        breakdowns = drop(breakdowns, "DimDate[Year]")
+    filters = [f for f in filters
+               if not (years and _is_column(_name(f), "DimDate[Year]")
+                       and {_year(v) for v in f.get("values") or []} <= years)]
+
+    # "Delivery share of net sales by year": the named value (left out, so
+    # every channel's share was shown) and the measure named after "share of"
+    # ("In-Store share of orders" came back as Net Sales / Orders).
+    share = data.get("share")
+    if isinstance(share, dict):
+        from src.analysis import SHARE_COLUMNS, _named_value
+        from evaluation.semantic_checks import load_catalog
+
+        catalog = load_catalog()
+        known = {v.lower() for t, c in SHARE_COLUMNS
+                 for v in catalog.get(f"{t}[{c}]", [])}
+        # The model also wrote a column ("FactSales[Channel]") or an
+        # expression ("DimProduct[Category] = 'Snacks'") as the value.
+        if str(share.get("value") or "").strip().lower() not in known:
+            named = _named_value(text)
+            share["value"] = named[2] if named else None
+            if named:
+                filters = drop(filters, f"{named[0]}[{named[1]}]")
+        after = _SHARE_OF.search(text)
+        measure = _measure_named(after.group(1)) if after else None
+        if measure:
+            data["measures"] = [measure]
+
+    derived = [measure for pattern, measure in DERIVED if pattern.search(text)]
+    if len(derived) == 1 and len(_names(data.get("measures"))) <= 1:
+        data["measures"] = derived
+
+    # "Which category missed its target the most" is the lowest target
+    # achievement (it came back as Variance, highest first).
+    target = _TARGET_RANK.search(text)
+    if target:
+        data["measures"] = ["Target Achievement %"]
+        data["sort"] = {"by": "Target Achievement %",
+                        "direction": "asc" if target.group(1) else "desc"}
+
+    # A holiday with a time breakdown the question does not ask for ("Units
+    # sold during Eid 2025" came back by YearMonth). Only for holidays: a
+    # typo ("per mnth") hides the time word from the check.
+    from src.interpret import _ASKS_FOR_TIME
+
+    holiday = data.get("holiday")
+    if isinstance(holiday, dict) and holiday.get("name") \
+            and not _ASKS_FOR_TIME.search(text):
+        breakdowns = drop(breakdowns, *(f"DimDate[{c}]" for c in (
+            "Date", "Quarter", "MonthNumber", "MonthName", "YearMonth",
+            "WeekNumber", "DayName")))
+
+    data["breakdowns"] = breakdowns
+    data["filters"] = filters
+    return data
+
+
 def compose(data):
     """The planner's request, written from the reading's explicit fields
     (a plain "request" sentence is used as it is)."""
@@ -307,7 +533,12 @@ def compose(data):
     for item in data.get("filters") or []:
         if not isinstance(item, dict):
             continue
-        if item.get("column") and _names(item.get("values")):
+        flags = item.get("values") if isinstance(item.get("values"), list) else []
+        if item.get("column") and flags and all(isinstance(v, bool) for v in flags):
+            # A true/false column (IsWeekend), written unquoted.
+            conditions.append(f"{item['column']} is "
+                              + " or ".join(str(v).lower() for v in flags))
+        elif item.get("column") and _names(item.get("values")):
             values = _names(item["values"])
             conditions.append(f"{item['column']} is "
                               + " or ".join(f'"{v}"' for v in values))
@@ -336,6 +567,10 @@ def compose(data):
     if not isinstance(sort.get("by"), str):
         sort = {}
     top = data.get("top")
+    if isinstance(top, int) and "[" in str(sort.get("by")):
+        # A top N ranks by a measure ("which weekday had the highest gross
+        # profit" came back as top 1 by DimDate[DayName]).
+        sort = {**sort, "by": measures[0]}
     if isinstance(data.get("growth"), dict) or isinstance(data.get("share"), dict):
         # Ranking a change or a share happens after the query.
         sort, top = {}, None
@@ -369,8 +604,9 @@ def understand(question, chat, model, today=None):
     messages = [{"role": "system", "content": instructions(today)},
                 {"role": "user", "content": str(question)}]
     try:
-        data = _apply_period(
-            _move_date_filters(_parse(chat(model, messages))), today)
+        data = _move_date_filters(_parse(chat(model, messages)))
+        data = _apply_period(_holiday_from_words(data, question), today)
+        data = _correct(data, question, today)
     except (ValueError, TypeError) as exc:
         raise ValueError(f"unreadable understanding reply: {exc}") from exc
     if data.get("out_of_scope"):
