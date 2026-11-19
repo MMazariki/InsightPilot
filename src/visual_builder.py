@@ -97,6 +97,14 @@ REASON_NO_METRIC = "none of the answer's metrics can be shown in a report visual
 NOTE_RATIO = "a calculated ratio is not shown in the chart"
 NOTE_METRIC_FILTER = "a condition on a calculated value is not applied to the chart"
 NOTE_LIMIT = "the row limit is not applied to the chart"
+NOTE_CHART_TYPE = "a {wanted} cannot show this answer, so it is shown as a {shown}"
+CHART_LABELS = {
+    "pieChart": "pie chart", "donutChart": "donut chart",
+    "clusteredColumnChart": "column chart", "clusteredBarChart": "bar chart",
+    "lineChart": "line chart", "lineClusteredColumnComboChart": "column-and-line chart",
+    "card": "card", "multiRowCard": "multi-row card", "tableEx": "table",
+    "hundredPercentStackedColumnChart": "100% stacked column chart",
+}
 
 
 # A chart asked for without a type ("create a chart of ...", "... as a
@@ -288,7 +296,7 @@ def _filters(plan, targets_by_alias, category, notes):
 
 
 def build_visual_request(plan, question=None, model=None, preferred_type=None,
-                         row_count=None):
+                         row_count=None, explain_type=True):
     """Return ``(request, notes)``.
 
     ``request`` is the dictionary for the report component, or ``None`` when
@@ -296,7 +304,8 @@ def build_visual_request(plan, question=None, model=None, preferred_type=None,
     ``notes`` lists, in plain words, anything in the answer that the visual
     does not reflect. ``preferred_type`` is a chart type the question asked
     for by name; ``row_count`` is how many rows the answer has (used to
-    decide whether a pie is readable).
+    decide whether a pie is readable). ``explain_type``: add a note when
+    ``preferred_type`` cannot be drawn (off for a type chosen automatically).
     """
 
     tables = measure_tables(model)
@@ -318,7 +327,14 @@ def build_visual_request(plan, question=None, model=None, preferred_type=None,
     groups = [{"table": g["table"], "column": g["column"]}
               for g in plan.get("group_by") or []]
 
-    if not groups:
+    if not groups and preferred_type in ("pieChart", "donutChart") \
+            and len(metric_targets) >= 2 \
+            and all(_is_additive(t) for t in metric_targets):
+        # "Pie chart of net sales and gross profit": each measure is a slice.
+        visual_type = preferred_type
+        fields = [{"role": "Y", "target": t} for t in metric_targets]
+        category = None
+    elif not groups:
         visual_type = "card" if len(metric_targets) == 1 else "multiRowCard"
         fields = [{"role": "Values", "target": t} for t in metric_targets]
         category = None
@@ -354,6 +370,14 @@ def build_visual_request(plan, question=None, model=None, preferred_type=None,
             else:
                 visual_type = "clusteredColumnChart"
             fields.append({"role": "Y", "target": metric_targets[0]})
+
+    if explain_type and preferred_type is not None \
+            and visual_type != preferred_type:
+        # The chart named in the question cannot show this answer: say so
+        # instead of silently drawing something else.
+        notes.append(NOTE_CHART_TYPE.format(
+            wanted=CHART_LABELS.get(preferred_type, preferred_type),
+            shown=CHART_LABELS.get(visual_type, visual_type)))
 
     request = {"visualType": visual_type, "fields": fields}
     filters = _filters(plan, targets_by_alias, category, notes)

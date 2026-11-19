@@ -591,7 +591,8 @@ class StructuredPlanningAgent:
 
             request, notes = build_visual_request(
                 plan, planning_question, preferred_type=preferred_chart,
-                row_count=result["row_count"])
+                row_count=result["row_count"],
+                explain_type=preferred_chart == trace.get("chart_requested"))
             if request is not None and spec and spec.get("share") \
                     and request["visualType"] == "clusteredColumnChart":
                 request["visualType"] = "hundredPercentStackedColumnChart"

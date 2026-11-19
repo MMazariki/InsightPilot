@@ -437,3 +437,25 @@ def test_with_chart_type():
     assert with_chart_type(built, "Pie")["visualType"] == "pieChart"
     assert with_chart_type(built, "Auto") == built
     assert built["visualType"] == "clusteredColumnChart"  # not modified
+
+
+def test_pie_of_several_measures_without_a_breakdown():
+    # "Pie chart of net sales and gross profit": each measure is a slice
+    # (was silently drawn as a multi-row card).
+    request, notes = build_visual_request(
+        plan(metrics=("Net Sales", "Gross Profit"), group_by=()),
+        "Net Sales and Gross Profit", preferred_type="pieChart", row_count=1)
+    assert request["visualType"] == "pieChart"
+    assert [f["role"] for f in request["fields"]] == ["Y", "Y"]
+    assert notes == []
+
+
+def test_requested_chart_that_cannot_be_drawn_is_explained():
+    request, notes = build_visual_request(
+        plan(group_by=()), "Net Sales", preferred_type="pieChart", row_count=1)
+    assert request["visualType"] == "card"
+    assert notes == ["a pie chart cannot show this answer, so it is shown as a card"]
+    _, quiet = build_visual_request(
+        plan(group_by=()), "Net Sales", preferred_type="pieChart", row_count=1,
+        explain_type=False)
+    assert quiet == []
