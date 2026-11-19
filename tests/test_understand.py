@@ -450,8 +450,8 @@ def test_two_named_months_are_left_to_the_reading():
 def test_a_measure_named_by_its_model_name_replaces_another():
     assert corrected("Target achievement by year", measures=["FactTarget[Variance]"],
                      breakdowns=["DimDate[Year]"])["measures"] == ["Target Achievement %"]
-    # Kept when the reading's measure contains the named one.
-    assert corrected("Variance by store", measures=["Sales Variance"])["measures"] == [
+    # Kept when the question names the reading's own measure.
+    assert corrected("Sales variance by store", measures=["Sales Variance"])["measures"] == [
         "Sales Variance"]
     assert corrected("Gross margin by category",
                      measures=["Gross Margin %"])["measures"] == ["Gross Margin %"]
@@ -468,3 +468,19 @@ def test_by_periods_means_by_month(question):
 def test_a_named_period_is_not_a_breakdown():
     assert corrected("Net sales for the period 2024 to 2025",
                      breakdowns=[])["breakdowns"] == []
+
+
+def test_variance_named_by_the_question_replaces_sales_variance():
+    assert corrected("Variance by store in March 2025",
+                     measures=["Sales Variance"])["measures"] == ["Variance"]
+    assert corrected("Sales variance by store",
+                     measures=["Sales Variance"])["measures"] == ["Sales Variance"]
+    assert corrected("Profit margin by region",
+                     measures=["Gross Margin %"])["measures"] == ["Gross Margin %"]
+
+
+def test_plain_profit_is_gross_profit_not_a_margin():
+    assert corrected("Profit trend over time", measures=["Gross Margin %"],
+                     breakdowns=["DimDate[YearMonth]"])["measures"] == ["Gross Profit"]
+    assert corrected("Profit margin trend", measures=["Gross Margin %"])["measures"] == [
+        "Gross Margin %"]

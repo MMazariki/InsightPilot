@@ -327,6 +327,8 @@ _NUMBER_WORDS = {w: i for i, w in enumerate(
 _LAST_N = re.compile(
     r"\b(?:last|past|previous|prior)\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS)
     + r")\s+((?:complete|full|whole)\s+)?(days?|weeks?|months?|years?)\b", re.I)
+_PROFIT_MARGIN = re.compile(r"\bprofit margins?\b|\bprofitability\b", re.I)
+_PLAIN_PROFIT = re.compile(r"(?<!net )(?<!gross )\bprofits?\b", re.I)
 _BY_PERIOD = re.compile(
     r"\b(?:by|per|each|every|for each|across|over the)\s+(?:the\s+)?(?:accounting\s+)?"
     r"periods?\b|\bperiod by period\b|\bperiod[- ]wise\b|\bperiodic(?:ally)?\b",
@@ -614,14 +616,20 @@ def _correct(data, question, today=None):
                 data["sort"] = {**sort, "by": data["measures"][0]}
         else:
             # A measure the question names by its model name, replaced by
-            # another ("Target achievement by year" came back as Variance;
-            # APP1-024). Kept when the reading's measure contains the named
-            # one or the other way round (Sales Variance, Gross Margin %).
+            # another ("Target achievement by year" came back as Variance,
+            # APP1-024; "Variance by store" as Sales Variance, APP1-027).
+            # Kept when the question names the reading's own measure, and
+            # for "profit margin" (Gross Margin % by the definitions).
             named = _measures_in_text(text)
-            reading = [m.lower() for m in _names(data.get("measures"))]
-            if named and not isinstance(data.get("share"), dict) and not any(
-                    n.lower() in m or m in n.lower() for n in named for m in reading):
+            if named and not isinstance(data.get("share"), dict) \
+                    and not any(m in named for m in _names(data.get("measures"))) \
+                    and not _PROFIT_MARGIN.search(text):
                 data["measures"] = named
+    # "Profit trend over time" came back as Gross Margin %: plain "profit"
+    # is Gross Profit (APP1-011).
+    if _PLAIN_PROFIT.search(text) and not re.search(r"\bmargins?\b|%", text, re.I):
+        data["measures"] = ["Gross Profit" if "margin" in m.lower() else m
+                            for m in _names(data.get("measures"))] or ["Gross Profit"]
 
     # "by periods" means by month ("revenue against target for the last
     # three years by periods" came back by Year; user, 2026-11-20).
