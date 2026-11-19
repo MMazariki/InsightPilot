@@ -391,6 +391,21 @@ def _measure_named(words):
     return None
 
 
+def _measures_in_text(text):
+    """Model measures named in ``text``, longest names first, in the order
+    they appear ("units sold" -> ["Units Sold"])."""
+
+    names = sorted((m["Name"] for t in load_model()["Tables"]
+                    for m in t.get("Measures", [])), key=len, reverse=True)
+    found, rest = [], str(text or "")
+    for name in names:
+        match = re.search(r"(?<!\w)" + re.escape(name) + r"s?(?!\w)", rest, re.I)
+        if match:
+            found.append((match.start(), name))
+            rest = rest[:match.start()] + " " * len(match.group(0)) + rest[match.end():]
+    return [name for _, name in sorted(found)]
+
+
 def _is_column(name, column):
     return str(name).replace("'", "").replace(" ", "").lower() == column.lower()
 
@@ -497,6 +512,16 @@ def _correct(data, question, today=None):
     derived = [measure for pattern, measure in DERIVED if pattern.search(text)]
     if len(derived) == 1 and len(_names(data.get("measures"))) <= 1:
         data["measures"] = derived
+    elif not derived:
+        # A ratio from DEFINITIONS the question does not ask for ("Units sold
+        # on weekdays and weekends" came back as Units Sold / Orders): the
+        # measures the question names, else the ratio's first measure.
+        ratios = {measure for _, measure in DERIVED}
+        if any(m in ratios for m in _names(data.get("measures"))):
+            named = _measures_in_text(text)
+            data["measures"] = named or list(dict.fromkeys(
+                m.split(" / ")[0] if m in ratios else m
+                for m in _names(data.get("measures"))))
 
     # "Which category missed its target the most" is the lowest target
     # achievement (it came back as Variance, highest first).

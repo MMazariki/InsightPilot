@@ -257,14 +257,20 @@ class StructuredPlanningAgent:
                     "message": detail["message"]}
 
         if self.options["measure_name_check"]:
+            # The user's own words too: the wording fixes turned "net profit
+            # margin" into "net gross margin %" (APP2-029).
+            checked = screened
             missing = unmatched_measure_phrases(screened)
+            if not missing and original and original != screened:
+                checked = original
+                missing = unmatched_measure_phrases(original)
             if missing:
                 trace["stages"].append("measure_name:missing")
                 suggestions = []
                 for phrase, closest in missing:
                     for name in closest[:3]:
                         suggestions.append(re.sub(
-                            re.escape(phrase), name.lower(), screened,
+                            re.escape(phrase), name.lower(), checked,
                             count=1, flags=re.I))
                 return {"kind": "clarification", "reason": "undefined_metric",
                         "message": unmatched_measure_message(missing),

@@ -167,3 +167,24 @@ def test_on_weekends_is_a_filter_not_a_day_breakdown(question, dropped):
 
 def test_market_is_not_corrected_to_make():
     assert "market" in interpret("What is our market share?", TODAY)[0].lower()
+
+
+@pytest.mark.parametrize("question", [
+    "Average delivery time by city", "Show staff count by region",
+    "Show customer satisfaction by store", "Marketing spend by channel",
+    "Employee count by store", "Show current inventory levels by product"])
+def test_quantities_the_model_does_not_record_are_screened(question):
+    from evaluation.request_guard import screen_outside_data
+
+    result = screen_outside_data(question)
+    assert result["clarification"]["reason"] == "out_of_scope"
+
+
+@pytest.mark.parametrize("question", [
+    "Net sales by channel", "Delivery share of net sales by year",
+    "Gross profit trend over time", "Orders by payment method in 2025",
+    "Gross margin % by store type", "Sales target vs net sales by region"])
+def test_answerable_questions_pass_the_not_recorded_screen(question):
+    from evaluation.request_guard import screen_outside_data
+
+    assert screen_outside_data(question) is None

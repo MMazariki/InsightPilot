@@ -64,6 +64,22 @@ OUTSIDE_DATA = re.compile(
     re.IGNORECASE)
 
 
+# Quantities the sales model does not record (APP2-031: "Average delivery
+# time by city" was answered as net sales by city). Added 2026-11-19.
+NOT_RECORDED = re.compile(
+    r"\b(?:delivery|deliveries|shipping|shipment|lead|wait(?:ing)?|processing|"
+    r"fulfil?ment|handling|response|checkout|service)\s+(?:times?|durations?|speed)\b|"
+    r"\b(?:satisfaction|nps|net promoter|ratings?|reviews?|complaints?|feedback)\b|"
+    r"\b(?:headcount|employees?|staff|salar(?:y|ies)|wages?|payroll)\b|"
+    r"\b(?:inventory|stock levels?|stock on hand|out of stock|stockouts?)\b|"
+    r"\b(?:marketing|advertising|ad spend|campaigns?)\b|"
+    r"\b(?:returns|returned|refunds?)\b|"
+    r"\b(?:web(?:site)? traffic|site visits|visitors|page views|clicks|"
+    r"conversion rates?)\b|\b(?:rent|utilities|overheads?|operating expenses|"
+    r"opex|ebitda|taxes)\b",
+    re.IGNORECASE)
+
+
 def screen_outside_data(question):
     """A clarification dict for questions that need outside data, else ``None``."""
 
@@ -71,7 +87,20 @@ def screen_outside_data(question):
         raise TypeError("Question must be a string")
     match = OUTSIDE_DATA.search(question)
     if match is None:
-        return None
+        missing = NOT_RECORDED.search(question)
+        if missing is None:
+            return None
+        return {
+            "clarification": {
+                "reason": "out_of_scope",
+                "message": (
+                    f"The sales model does not record \"{missing.group(0).strip()}\". "
+                    "It has sales, discounts, cost, profit, units, orders and "
+                    "targets by date, store, product, channel, payment method "
+                    "and customer."
+                ),
+            }
+        }
     return {
         "clarification": {
             "reason": "out_of_scope",

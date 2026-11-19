@@ -374,3 +374,23 @@ def test_a_share_left_out_by_the_model_is_read_from_the_words():
                                "values": ["Click & Collect"]}])
     assert data["share"]["value"] == "Click & Collect" and data["filters"] == []
     assert corrected("Net sales by channel")["share"] is None
+
+
+@pytest.mark.parametrize("question", [
+    "Units sold on weekdays and weekends", "Weekday versus weekend units sold"])
+def test_a_ratio_the_question_does_not_ask_for_is_replaced(question):
+    data = corrected(question, measures=["Units Sold / Orders"])
+    assert data["measures"] == ["Units Sold"]
+    assert data["breakdowns"] == ["DimDate[IsWeekend]"]
+
+
+def test_a_ratio_without_a_named_measure_keeps_its_first_measure():
+    assert corrected("How did we do at weekends?",
+                     measures=["Net Sales / Orders"])["measures"] == ["Net Sales"]
+
+
+def test_net_profit_margin_is_declined_although_the_wording_fixes_rename_it():
+    a, seen = agent(reading(), [])
+    a.ask("Show the net profit margin by region")
+    assert "measure_name:missing" in a.last_trace["stages"]
+    assert seen["planned"] == [] and a.powerbi.queries == []
