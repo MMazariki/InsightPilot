@@ -365,3 +365,12 @@ def test_net_profit_is_declined_with_the_understanding_step():
     a.ask("What is the net profit by year?")
     assert "measure_name:missing" in a.last_trace["stages"]
     assert seen["planned"] == [] and a.powerbi.queries == []
+
+
+def test_a_share_left_out_by_the_model_is_read_from_the_words():
+    data = corrected("Click & Collect share of orders by region",
+                     measures=["Orders"], breakdowns=["DimStore[Region]"],
+                     filters=[{"column": "FactSales[Channel]",
+                               "values": ["Click & Collect"]}])
+    assert data["share"]["value"] == "Click & Collect" and data["filters"] == []
+    assert corrected("Net sales by channel")["share"] is None

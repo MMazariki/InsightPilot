@@ -432,3 +432,17 @@ def test_month_of_year_regroups_year_month(question, expected):
     fixed, _ = normalize_plan(plan, question, asked_breakdowns=["DimDate[YearMonth]"])
     assert [g["column"] for g in fixed["group_by"]] == expected
     assert fixed["order_by"][0]["field"] == f"DimDate[{expected[0]}]"
+
+
+def test_an_in_filter_from_the_planner_is_split_into_eq_filters():
+    from src.interpret import split_in_filters
+
+    raw = json.dumps({"metrics": [], "group_by": [{"table": "DimDate", "column": "Year"}],
+                      "filters": [{"type": "column", "table": "DimDate", "column": "Year",
+                                   "operator": "in", "value": [2021, 2024, 2021]}],
+                      "order_by": [], "limit": None})
+    fixed, names = split_in_filters(raw)
+    assert names == ["DimDate[Year]"]
+    assert [(f["operator"], f["value"]) for f in json.loads(fixed)["filters"]] == [
+        ("eq", 2021), ("eq", 2024)]
+    assert split_in_filters('{"clarification": {}}') == ('{"clarification": {}}', [])

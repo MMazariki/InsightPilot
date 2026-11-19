@@ -531,6 +531,37 @@ def fix_column_measures(raw):
     return _COLUMN_MEASURE.sub(swap, str(raw or "")), found
 
 
+def split_in_filters(raw):
+    """The planner's raw JSON plan with an ``in`` column filter written as
+    one ``eq`` filter per value. The planner's contract has no ``in``, but
+    "Units Sold by Year, where Year 2021 or 2024" was planned with one and
+    rejected, also after the repair turn (APP2-002, APP3-001/002 with the
+    understanding step). ``merge_repeated_filters`` turns the ``eq``
+    filters back into the app's internal ``in`` filter after the checks.
+    Returns ``(raw, split "Table[Column]" names)``."""
+
+    try:
+        plan = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return raw, []
+    if not isinstance(plan, dict) or not isinstance(plan.get("filters"), list):
+        return raw, []
+    filters, names = [], []
+    for item in plan["filters"]:
+        if (isinstance(item, dict) and item.get("type") == "column"
+                and item.get("operator") == "in"
+                and isinstance(item.get("value"), list) and item["value"]):
+            names.append(f"{item.get('table')}[{item.get('column')}]")
+            filters += [dict(item, operator="eq", value=value)
+                        for value in dict.fromkeys(item["value"])]
+        else:
+            filters.append(item)
+    if not names:
+        return raw, []
+    plan["filters"] = filters
+    return json.dumps(plan), names
+
+
 def fix_single_value_groups(raw):
     """The planner's raw JSON plan without groupings on a column it also
     filters to exactly one value ("by channel last month" grouped by Year

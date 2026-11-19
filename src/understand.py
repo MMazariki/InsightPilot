@@ -470,6 +470,11 @@ def _correct(data, question, today=None):
     # every channel's share was shown) and the measure named after "share of"
     # ("In-Store share of orders" came back as Net Sales / Orders).
     share = data.get("share")
+    if not isinstance(share, dict) and not isinstance(data.get("growth"), dict) \
+            and _SHARE_OF.search(text):
+        # "Click & Collect share of orders by region" came back without the
+        # share, as the order counts only.
+        share = data["share"] = {"value": None}
     if isinstance(share, dict):
         from src.analysis import SHARE_COLUMNS, _named_value
         from evaluation.semantic_checks import load_catalog

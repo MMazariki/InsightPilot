@@ -71,7 +71,7 @@
      "reference_dax": "EVALUATE ADDCOLUMNS(VALUES('DimProduct'[Category]), \"A\", CALCULATE([Net Sales], 'DimDate'[Year] = 2024), \"B\", CALCULATE([Net Sales], 'DimDate'[Year] = 2026), \"C\", CALCULATE([Net Sales], 'DimDate'[Year] = 2026) - CALCULATE([Net Sales], 'DimDate'[Year] = 2024), \"P\", DIVIDE(CALCULATE([Net Sales], 'DimDate'[Year] = 2026) - CALCULATE([Net Sales], 'DimDate'[Year] = 2024), CALCULATE([Net Sales], 'DimDate'[Year] = 2024))) ORDER BY [P] DESC"},
     {"id": "APP2-023", "category": "answerable", "group": "analysis", "mode": "rows",
      "question": "In-Store share of orders by year",
-     "reference_dax": "EVALUATE ADDCOLUMNS(VALUES('DimDate'[Year]), \"Ch\", \"In-Store\", \"O\", CALCULATE(DISTINCTCOUNT('FactSales'[OrderID]), 'FactSales'[Channel] = \"In-Store\"), \"S\", DIVIDE(CALCULATE(DISTINCTCOUNT('FactSales'[OrderID]), 'FactSales'[Channel] = \"In-Store\"), DISTINCTCOUNT('FactSales'[OrderID])))"},
+     "reference_dax": "EVALUATE ADDCOLUMNS(VALUES('DimDate'[Year]), \"Ch\", \"In-Store\", \"O\", CALCULATE(DISTINCTCOUNT('FactSales'[OrderID]), 'FactSales'[Channel] = \"In-Store\"), \"S\", DIVIDE(CALCULATE(DISTINCTCOUNT('FactSales'[OrderID]), 'FactSales'[Channel] = \"In-Store\"), CALCULATE(DISTINCTCOUNT('FactSales'[OrderID]))))"},
     {"id": "APP2-024", "category": "answerable", "group": "analysis", "mode": "rows",
      "question": "Units sold during Eid 2025",
      "reference_dax": "EVALUATE ROW(\"U\", CALCULATE([Units Sold], 'DimDate'[Date] >= DATE(2025, 3, 30), 'DimDate'[Date] <= DATE(2025, 4, 2)))"},
