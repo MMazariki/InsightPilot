@@ -188,3 +188,32 @@ def test_dates_written_as_filters_are_moved():
         {"date": "date_from", "value": "2026-10-01"},
         {"date": "date_to", "value": "2026-10-31"}]})
     assert data == {"filters": [], "date_from": "2026-10-01", "date_to": "2026-10-31"}
+
+
+@pytest.mark.parametrize("period,expected", [
+    ({"last": 2, "unit": "years", "complete": True}, {"years": [2024, 2025]}),
+    ({"last": 3, "unit": "months", "complete": True},
+     {"date_from": "2026-08-01", "date_to": "2026-10-31"}),
+    ({"last": 2, "unit": "weeks", "complete": True},
+     {"date_from": "2026-11-02", "date_to": "2026-11-15"}),
+    # Days have no partial "current" day to leave out.
+    ({"last": 7, "unit": "days", "complete": True},
+     {"date_from": "2026-11-13", "date_to": "2026-11-19"}),
+])
+def test_complete_periods_leave_out_the_current_one(period, expected):
+    assert und.resolve_period(period, dt.date(2026, 11, 19)) == expected
+
+
+def test_prompt_keeps_the_period_beside_a_time_breakdown():
+    # "Gross profit in the past two years by year" lost its years.
+    text = und.instructions(TODAY)
+    assert "never replaces the period" in text
+    assert "same as the digit" in text
+
+
+def test_a_date_filter_repeating_the_range_end_is_dropped():
+    data = und._move_date_filters({
+        "date_from": "2025-03-01",
+        "filters": [{"column": "DimDate[Date]", "values": ["2025-03-01"]},
+                    {"column": "DimDate[Date]", "values": ["2025-12-25"]}]})
+    assert data["filters"] == [{"column": "DimDate[Date]", "values": ["2025-12-25"]}]

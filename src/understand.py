@@ -58,7 +58,8 @@ def resolve_period(period, today):
     the language model (it read "last month" as the current month).
 
     ``period`` is a name from ``NAMED_PERIODS`` or ``{"last": N, "unit":
-    one of PERIOD_UNITS}`` (the last N units, the current one included).
+    one of PERIOD_UNITS}`` (the last N units, the current one included;
+    with ``"complete": true`` the N whole units before the current one).
     Returns ``{"date_from", "date_to"}`` or ``{"years"}``, or ``None``."""
 
     week = today - dt.timedelta(days=today.weekday())
@@ -93,8 +94,16 @@ def resolve_period(period, today):
     unit = unit if unit.endswith("s") else unit + "s"
     if count < 1 or unit not in PERIOD_UNITS:
         return None
+    # "complete": the N whole units before the current one.
+    complete = period.get("complete") is True and unit != "days"
     if unit == "years":
-        return {"years": list(range(today.year - count + 1, today.year + 1))}
+        last = today.year - 1 if complete else today.year
+        return {"years": list(range(last - count + 1, last + 1))}
+    if complete:
+        end = {"weeks": week, "months": month}[unit] - dt.timedelta(days=1)
+        start = {"weeks": week - dt.timedelta(days=7 * count),
+                 "months": _months_back(month, count)}[unit]
+        return {"date_from": start.isoformat(), "date_to": end.isoformat()}
     start = {"days": today - dt.timedelta(days=count - 1),
              "weeks": week - dt.timedelta(days=7 * (count - 1)),
              "months": _months_back(month, count - 1)}[unit]
@@ -128,6 +137,15 @@ Examples:
   the last 30 days, past 30 days -> "period": {{"last": 30, "unit": "days"}}
   the last 3 months -> "period": {{"last": 3, "unit": "months"}}
   the past two years -> "period": {{"last": 2, "unit": "years"}}
+  gross profit by year for the last two years -> "breakdowns": ["DimDate[Year]"], \
+"period": {{"last": 2, "unit": "years"}}
+A period with a named month, date or year is not relative: leave "period" null:
+  in June 2026 -> "date_from": "2026-06-01", "date_to": "2026-06-30"
+  since 1 March 2025 -> "date_from": "2025-03-01" (no filter, no years)
+  in 2024 -> "years": [2024]
+A number written as a word (two, three, twelve) is the same as the digit. A \
+breakdown by Year, month or week never replaces the period: when both are \
+asked, set both.
 Never write such a period as a filter (a MonthName, WeekNumber, Quarter or \
 Date filter would match that month or week in every year).
 
@@ -154,7 +172,9 @@ some years or values.
 ("last" or "previous" with one period is the complete period before the \
 current one: last month, previous quarter), or {{"last": N, "unit": \
 "days|weeks|months|years"}} for the last N units including the current one \
-(the past 30 days, the last two years); else null.
+(the past 30 days, the last two years); add "complete": true only when they \
+ask for complete or full periods (the last two complete years, the last 3 \
+full months); else null.
 "years": named calendar years to include, as numbers (2024, from 2022 to \
 2025); "date_from" / "date_to": "YYYY-MM-DD" for named dates or months (since \
 1 March 2025, in June 2026). Leave them empty when no period is asked or when \
@@ -224,6 +244,13 @@ def _move_date_filters(data):
                 data[key] = value
             continue
         kept.append(item)
+    # A Date filter on the range's own ends repeats the range as single days
+    # ("since 1 March 2025" also came with Date = 2025-03-01).
+    ends = {str(data.get(k) or "").strip() for k in ("date_from", "date_to")} - {""}
+    kept = [item for item in kept
+            if not (ends and isinstance(item, dict)
+                    and item.get("column") == "DimDate[Date]"
+                    and set(_names(item.get("values"))) <= ends)]
     if isinstance(data.get("filters"), list):
         data["filters"] = kept
     return data
