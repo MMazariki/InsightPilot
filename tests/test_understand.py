@@ -484,3 +484,43 @@ def test_plain_profit_is_gross_profit_not_a_margin():
                      breakdowns=["DimDate[YearMonth]"])["measures"] == ["Gross Profit"]
     assert corrected("Profit margin trend", measures=["Gross Margin %"])["measures"] == [
         "Gross Margin %"]
+
+
+def test_a_named_value_kept_only_as_a_breakdown_becomes_a_filter():
+    data = und._correct({"measures": ["Net Sales"],
+                         "breakdowns": ["DimCustomer[CustomerSegment]"],
+                         "filters": []},
+                        "How much Net Sales in Q1 2025 for Corporate?", TODAY)
+    assert {"column": "DimCustomer[CustomerSegment]", "values": ["Corporate"]} \
+        in data["filters"]
+    data = und._correct({"measures": ["Net Sales"], "breakdowns": ["DimStore[City]"],
+                         "filters": []},
+                        "Net Sales in Riyadh and Jeddah", TODAY)
+    assert data["filters"] == [{"column": "DimStore[City]",
+                                "values": ["Riyadh", "Jeddah"]}]
+
+
+def test_named_values_are_not_added_without_their_breakdown_or_twice():
+    # No breakdown on the column: a value word may be an ordinary word.
+    data = und._correct({"measures": ["Net Sales"], "breakdowns": [], "filters": []},
+                        "Daily net sales for Riyadh", TODAY)
+    assert data["filters"] == []
+    # Already filtered (in the other table's City column).
+    kept = [{"column": "DimCustomer[City]", "values": ["Riyadh"]}]
+    data = und._correct({"measures": ["Net Sales"], "breakdowns": ["DimStore[City]"],
+                         "filters": list(kept)}, "Net Sales in Riyadh", TODAY)
+    assert data["filters"] == kept
+    # "Dammam" inside a store name is not the city.
+    data = und._correct({"measures": ["Orders"], "breakdowns": ["DimStore[City]"],
+                         "filters": []}, "Orders at Dammam Mall 1 by city", TODAY)
+    assert data["filters"] == []
+
+
+def test_missed_target_drops_a_measure_comparison_filter():
+    data = und._correct(
+        {"measures": ["Target Achievement %"], "breakdowns": ["DimStore[StoreName]"],
+         "filters": [{"column": "Sales Target", "values": ["Gross Profit"]},
+                     {"column": "DimStore[Region]", "values": ["Central"]}]},
+        "Which store missed its target the most in 2025?", TODAY)
+    assert data["filters"] == [{"column": "DimStore[Region]", "values": ["Central"]}]
+    assert data["sort"] == {"by": "Target Achievement %", "direction": "asc"}

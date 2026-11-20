@@ -90,6 +90,7 @@ DEFAULTS = {
         "interpret_wording": True,
         "understand": True,
         "understand_model": "qwen2.5:7b-instruct",
+        "arabic_input": True,
         "max_table_rows": 50,
     },
     "powerbi": {
@@ -356,7 +357,7 @@ def validate(raw):
     for name in ("request_guard", "repair_turn", "answerability_check",
                  "no_metric_trigger", "strict_metric_words",
                  "verifier_fail_closed", "measure_name_check",
-                 "interpret_wording", "understand"):
+                 "interpret_wording", "understand", "arabic_input"):
         clean["pipeline"][name] = bool(
             pipeline.get(name, DEFAULTS["pipeline"][name]))
     clean["pipeline"]["understand_model"] = _text(pipeline.get(

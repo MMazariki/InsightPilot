@@ -581,6 +581,15 @@ def render(agent_mode_in_use, voice_installed):
             help="A general language model reads plain English better than "
                  "the coding model used for planning. Empty = the planner "
                  "model. Runs on the same Ollama server as the planner.")
+        arabic_input = st.checkbox(
+            "Accept questions in Arabic",
+            value=p["arabic_input"], key=_key("arabic_input"),
+            help="An Arabic question (typed or spoken) is translated to "
+                 "English before it is read: dataset names (measures, "
+                 "cities, channels, months) and Hijri dates are converted "
+                 "in code, the rest by the reading-step model, and the "
+                 "answer shows the English it was read as. One extra model "
+                 "call per Arabic question.")
         max_rows = st.number_input(
             "Rows shown per answer", min_value=1, max_value=5000,
             value=int(p["max_table_rows"]), step=10, key=_key("max_table_rows"))
@@ -882,6 +891,7 @@ def render(agent_mode_in_use, voice_installed):
             "interpret_wording": interpret_wording,
             "understand": understand_step,
             "understand_model": understand_model,
+            "arabic_input": arabic_input,
             "max_table_rows": max_rows,
         },
         "powerbi": {

@@ -170,6 +170,9 @@ DEFAULT_OPTIONS = {
     # A general language model reads plain English better than the coding
     # planner model (live check 2026-11-19); empty = the planner model.
     "understand_model": "qwen2.5:7b-instruct",
+    # Arabic questions are translated to English before anything else
+    # (src/arabic.py), with the understanding model.
+    "arabic_input": True,
     "max_table_rows": MAX_TABLE_ROWS,
     # Add a chart of the answer to the embedded report (off unless the app
     # asks for it; the query path is identical either way).
@@ -424,6 +427,30 @@ class StructuredPlanningAgent:
         self.last_result = {"kind": "failed"}
         LOGGER.info("[%s] question received", trace["trace_id"])
 
+        # An Arabic question is put into English first: everything after
+        # this reads English and the model's names are English.
+        arabic_notes = []
+        if self.options.get("arabic_input", True):
+            from src import arabic
+
+            if arabic.has_arabic(question):
+                try:
+                    english, hijri_notes = arabic.to_english(
+                        question, self.chat,
+                        self.options.get("understand_model") or self.model)
+                except Exception as exc:
+                    trace["stages"].append("arabic_failed")
+                    trace["arabic_error"] = str(exc)[:300]
+                    self.last_result = {"kind": "declined",
+                                        "reason": "arabic_unreadable"}
+                    return (f"{arabic.UNREADABLE_MESSAGE}\n\n_No query was "
+                            f"executed. Trace: `{trace['trace_id']}`_")
+                trace["stages"].append("arabic_translated")
+                trace["arabic_english"] = english
+                question = english
+                arabic_notes = [f'the Arabic question as "{english}"',
+                                *hijri_notes]
+
         # A chart type named in the question ("... as a pie chart") is taken
         # out before planning: it is about the picture, not the data.
         preferred_chart = None
@@ -489,6 +516,7 @@ class StructuredPlanningAgent:
             read_as = read_as + analysis_notes
             if spec:
                 trace["analysis"] = sorted(spec)
+        read_as = arabic_notes + read_as
         if read_as:
             trace["interpreted"] = read_as
         read_note = ("_Read " + "; ".join(read_as) + "._\n\n") if read_as else ""

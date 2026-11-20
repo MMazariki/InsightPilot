@@ -486,6 +486,51 @@ def _name(item):
     return str(item or "")
 
 
+def _named_value_filters(text, breakdowns, filters, share):
+    """Add a filter for catalog values the question names but the reading
+    dropped while keeping their column as a breakdown ("Net Sales in Q1
+    2025 for Corporate" came back by CustomerSegment with no filter, so all
+    four segments; "Net Sales in Riyadh during Ramadan" by City, all ten).
+
+    Only for a column already in the breakdowns: a value word on its own
+    ("Daily", "Online", "Regular") can be an ordinary word. Values inside
+    a longer named value ("Dammam" in "Dammam Mall 1") are not counted.
+    """
+
+    from src.analysis import SHARE_COLUMNS
+    from evaluation.semantic_checks import load_catalog
+
+    columns = [f"{t}[{c}]" for t, c in SHARE_COLUMNS] + ["DimStore[StoreName]"]
+    wanted = [c for c in columns if any(_is_column(_name(b), c) for b in breakdowns)]
+    if not wanted:
+        return filters
+    catalog = load_catalog()
+    skip = str((share or {}).get("value") or "").lower() if isinstance(share, dict) else ""
+    found = []                  # (start, end, column, value)
+    for column in columns:
+        for value in catalog.get(column, []):
+            for match in re.finditer(
+                    rf"(?<![\w&]){re.escape(str(value))}(?![\w&])", text, re.I):
+                found.append((match.start(), match.end(), column, str(value)))
+    found = [f for f in found if not any(
+        o[0] <= f[0] and f[1] <= o[1] and (o[1] - o[0]) > (f[1] - f[0])
+        for o in found)]
+    added = {}
+    for _, _, column, value in sorted(found):     # in the question's order
+        if column not in wanted or value.lower() == skip:
+            continue
+        # The same column name in another table ("City" of stores and of
+        # customers) counts as already filtered.
+        short = column.split("[")[1].rstrip("]").lower()
+        if any(_name(f).split("[")[-1].rstrip("]").replace(" ", "").lower() == short
+               for f in filters):
+            continue
+        added.setdefault(column, [])
+        if value not in added[column]:
+            added[column].append(value)
+    return filters + [{"column": c, "values": v} for c, v in added.items()]
+
+
 def _correct(data, question, today=None):
     """Fix readings the language model gets wrong from time to time, from
     the user's own words (live checks 2026-11-19)."""
@@ -597,6 +642,8 @@ def _correct(data, question, today=None):
         if measure:
             data["measures"] = [measure]
 
+    filters = _named_value_filters(text, breakdowns, filters, data.get("share"))
+
     derived = [measure for pattern, measure in DERIVED if pattern.search(text)]
     if len(derived) == 1 and len(_names(data.get("measures"))) <= 1:
         data["measures"] = derived
@@ -664,6 +711,11 @@ def _correct(data, question, today=None):
         data["measures"] = ["Target Achievement %"]
         data["sort"] = {"by": "Target Achievement %",
                         "direction": "asc" if target.group(1) else "desc"}
+        # "missed its target" also came back as a filter comparing two
+        # measures ("Sales Target below Gross Profit"), which the planner
+        # cannot express: the ranking alone answers it.
+        filters = [f for f in filters
+                   if "[" in _name(f) and not _measure_named(_name(f))]
 
     # A holiday with a time breakdown the question does not ask for ("Units
     # sold during Eid 2025" came back by YearMonth). Only for holidays: a
