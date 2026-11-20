@@ -590,6 +590,15 @@ def render(agent_mode_in_use, voice_installed):
                  "in code, the rest by the reading-step model, and the "
                  "answer shows the English it was read as. One extra model "
                  "call per Arabic question.")
+        arabic_answers = st.checkbox(
+            "Answer Arabic questions in Arabic",
+            value=p.get("arabic_answers", True), key=_key("arabic_answers"),
+            disabled=not arabic_input,
+            help="The notes, table headers and well-known values (cities, "
+                 "channels, categories, months) are shown in Arabic; the "
+                 "query plan and DAX stay in English, and brand and store "
+                 "names as they are in the data. Written in code: no extra "
+                 "model call.")
         max_rows = st.number_input(
             "Rows shown per answer", min_value=1, max_value=5000,
             value=int(p["max_table_rows"]), step=10, key=_key("max_table_rows"))
@@ -909,6 +918,7 @@ def render(agent_mode_in_use, voice_installed):
             "understand": understand_step,
             "understand_model": understand_model,
             "arabic_input": arabic_input,
+            "arabic_answers": arabic_answers,
             "max_table_rows": max_rows,
         },
         "powerbi": {

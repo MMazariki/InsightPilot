@@ -28,7 +28,7 @@ def test_defaults_are_valid_and_match_measured_configuration():
         "strict_metric_words": False, "verifier_fail_closed": False,
         "measure_name_check": True, "interpret_wording": True,
         "understand": True, "understand_model": "qwen2.5:7b-instruct",
-        "arabic_input": True,
+        "arabic_input": True, "arabic_answers": True,
         "max_table_rows": 50,
     }
     assert app_settings.is_default(clean)

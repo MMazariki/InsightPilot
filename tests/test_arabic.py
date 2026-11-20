@@ -199,7 +199,7 @@ def agent(translation, options=None):
 
 
 def test_agent_plans_the_english_and_says_how_it_read_the_arabic():
-    a, seen = agent("What were Net Sales in Riyadh in 2025?")
+    a, seen = agent("What were Net Sales in Riyadh in 2025?", {"arabic_answers": False})
     answer = a.ask("كم كانت صافي المبيعات في الرياض في ٢٠٢٥؟")
     assert seen["translated"] == ["كم كانت Net Sales في Riyadh في 2025?"]
     assert a.last_trace["stages"][0] == "arabic_translated"
@@ -264,3 +264,90 @@ def test_the_cache_is_bounded():
     for n in range(ar.CACHE_SIZE + 5):
         ar.to_english(f"صافي المبيعات {n}", chat, "m")
     assert len(ar._cache) == ar.CACHE_SIZE
+
+
+# --------------------------------------------------------- Arabic answers
+
+ANSWER = (
+    '_Read the Arabic question as "Net Sales by city in 2025"; Ramadan 1446 AH '
+    'as Ramadan 2025; the question as "Net Sales by city, where year 2025"; '
+    'Net Sales is used for revenue._\n\n'
+    "_Note: each month as YearMonth._\n\n"
+    "| City | Net Sales | Net Sales per Order |\n| --- | --- | --- |\n"
+    "| Riyadh | 1,250.50 | 98.10 |\n| Riyadh Mall 1 | 2 | 3 |\n\n"
+    "_Showing the first 50 of 120 rows._\n\n"
+    "_A chart of this answer replaced the one in the Power BI report (sign in "
+    "on the right to see it)._\n\n"
+    "**Query plan and DAX**\n\n```dax\nEVALUATE ...\n```\n\n_Trace: `abc123`_")
+
+
+def test_answer_table_headers_and_known_values_in_arabic():
+    out = ar.localize_answer(ANSWER)
+    assert "| المدينة | صافي المبيعات | صافي المبيعات لكل طلب |" in out
+    assert "| الرياض | 1,250.50 | 98.10 |" in out
+    assert "| Riyadh Mall 1 | 2 | 3 |" in out          # store names as in the data
+
+
+def test_answer_sentences_in_arabic_with_the_english_reading_kept():
+    out = ar.localize_answer(ANSWER)
+    assert ('_فُهم السؤال العربي على أنه "Net Sales by city in 2025"؛ '
+            'رمضان 1446 هـ على أنه رمضان 2025م؛ '
+            'وصيغ للاستعلام على أنه "Net Sales by city, where year 2025". '
+            'افتراضات (بالإنجليزية): Net Sales is used for revenue._') in out
+    assert "_ملاحظة: each month as YearMonth._" in out
+    assert "_عرض أول 50 من 120 صفًا._" in out
+    assert "_أُضيف رسم بياني لهذه الإجابة في تقرير Power BI" in out
+    # Plan, DAX and trace untouched.
+    assert out.endswith(ANSWER[ANSWER.index("**Query plan and DAX**"):])
+
+
+def test_declines_errors_and_code_blocks():
+    out = ar.localize_answer(
+        "This doesn't seem to be about the sales data, so I didn't run a query."
+        "\n\n_No query was executed. Trace: `abc`_")
+    assert out.startswith("يبدو أن هذا السؤال لا يتعلق ببيانات المبيعات")
+    assert out.endswith("_لم يُنفَّذ أي استعلام. رقم التتبع: `abc`_")
+    error = ("The query was valid but Power BI returned an error: reset\n\n"
+             "```dax\nEVALUATE\nNote: x\n```\n\n_Trace: `t1`_")
+    out = ar.localize_answer(error)
+    assert out.startswith("الاستعلام صحيح لكن Power BI أعاد خطأ: reset")
+    assert "```dax\nEVALUATE\nNote: x\n```" in out       # code untouched
+    assert out.endswith("_رقم التتبع: `t1`_")
+
+
+def test_unknown_lines_stay_as_they_are():
+    assert ar.localize_answer("Something new.") == "Something new."
+    assert ar.localize_answer("| Year |\n| --- |\n| 2025 |") \
+        == "| السنة |\n| --- |\n| 2025 |"
+
+
+def test_agent_answers_an_arabic_question_in_arabic():
+    a, _ = agent("What were Net Sales in Riyadh in 2025?")
+    answer = a.ask("كم كانت صافي المبيعات في الرياض في ٢٠٢٥؟")
+    assert "| صافي المبيعات |" in answer
+    assert '_فُهم السؤال العربي على أنه "What were Net Sales in Riyadh in 2025?"' in answer
+    assert a.last_trace["stages"][-1] == "arabic_answer"
+    assert "**Query plan and DAX**" in answer
+
+
+def test_english_answers_and_the_switch_off_stay_english():
+    a, _ = agent("unused")
+    assert "| Net Sales |" in a.ask("Net Sales in 2025")
+    a, _ = agent("What were Net Sales in 2025?", {"arabic_answers": False})
+    answer = a.ask("كم كانت صافي المبيعات في ٢٠٢٥؟")
+    assert "| Net Sales |" in answer
+    assert "arabic_answer" not in a.last_trace["stages"]
+
+
+def test_analysis_notes_and_growth_headers_in_arabic():
+    out = ar.localize_answer(
+        "_Read the question as \"x\"; Ramadan 2025 is 01 Mar to 29 Mar 2025; "
+        "Delivery's share of each total; growth from 2024 to 2026 (year to date)._"
+        "\n\n_Note: ranked by change %._\n\n_Note: something else._\n\n"
+        "| Brand | Net Sales 2024 | Net Sales 2026 | Change % |\n| --- | --- | --- | --- |")
+    assert ('_فُهم وصيغ للاستعلام على أنه "x"؛ رمضان 2025 من 1 مارس إلى 29 مارس 2025؛ '
+            'حصة التوصيل من كل إجمالي؛ النمو من 2024 إلى 2026 (حتى تاريخه)._') in out
+    assert "_ملاحظة: مرتبة حسب نسبة التغير._" in out
+    assert "_ملاحظة: something else._" in out
+    assert ("| العلامة التجارية | صافي المبيعات 2024 | صافي المبيعات 2026 | "
+            "نسبة التغير % |") in out

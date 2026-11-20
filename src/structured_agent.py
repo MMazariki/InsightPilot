@@ -173,6 +173,10 @@ DEFAULT_OPTIONS = {
     # Arabic questions are translated to English before anything else
     # (src/arabic.py), with the understanding model.
     "arabic_input": True,
+    # The answer to an Arabic question is shown in Arabic: notes, table
+    # headers and well-known values (src/arabic.py). Plan and DAX stay in
+    # English.
+    "arabic_answers": True,
     "max_table_rows": MAX_TABLE_ROWS,
     # Add a chart of the answer to the embedded report (off unless the app
     # asks for it; the query path is identical either way).
@@ -417,6 +421,22 @@ class StructuredPlanningAgent:
     # -------------------------------------------------------------
 
     def ask(self, question: str) -> str:
+        answer = self._ask(question)
+        trace = self.last_trace or {}
+        if "arabic_translated" in trace.get("stages", []) \
+                and self.options.get("arabic_answers", True):
+            from src import arabic
+
+            try:
+                answer = arabic.localize_answer(answer)
+                trace["stages"].append("arabic_answer")
+            except Exception as exc:  # the English answer is still right
+                trace["stages"].append("arabic_answer_failed")
+                LOGGER.info("[%s] Arabic answer failed: %s",
+                            trace.get("trace_id"), type(exc).__name__)
+        return answer
+
+    def _ask(self, question: str) -> str:
         self.pending_visual_request = None
         self.suggestions = []
         trace = {"trace_id": uuid.uuid4().hex[:12], "stages": [],

@@ -519,3 +519,277 @@ UNREADABLE_MESSAGE = (
     "قصيرة، أو كتابته بالإنجليزية.\n\n"
     "I couldn't translate that Arabic question reliably. Please rephrase it "
     "as one short sentence, or ask in English.")
+
+
+# ------------------------------------------------------------------
+# Answers in Arabic
+# ------------------------------------------------------------------
+# For a question asked in Arabic, the visible part of the answer (notes and
+# the table's headers and well-known values) is shown in Arabic. The query
+# plan, DAX and trace stay in English; brand and store names stay as they
+# are in the data, like the chart in the report.
+
+AR_LABELS = {
+    "Net Sales": "صافي المبيعات", "Gross Sales": "إجمالي المبيعات",
+    "Gross Profit": "إجمالي الربح", "Gross Margin %": "هامش الربح الإجمالي %",
+    "Margin %": "هامش الربح %",
+    "Margin on Gross Sales %": "الهامش على إجمالي المبيعات %",
+    "Sales Variance": "الفرق عن الهدف", "Variance": "الفرق عن الهدف",
+    "Target Achievement %": "نسبة تحقيق الهدف %", "Sales Target": "الهدف",
+    "Units Sold": "الوحدات المباعة", "Total Discounts": "إجمالي الخصومات",
+    "Cost": "التكلفة", "Quantity": "الكمية", "Orders": "الطلبات",
+    "Distinct Customers": "عدد العملاء",
+    "Change": "التغير", "Change %": "نسبة التغير %", "Share %": "الحصة %",
+    "Date": "التاريخ", "Year": "السنة", "Quarter": "الربع",
+    "MonthNumber": "رقم الشهر", "MonthName": "الشهر", "YearMonth": "الشهر",
+    "WeekNumber": "رقم الأسبوع", "DayName": "اليوم",
+    "IsWeekend": "نهاية الأسبوع",
+    "StoreName": "الفرع", "StoreType": "نوع الفرع", "City": "المدينة",
+    "Region": "المنطقة", "Category": "الفئة", "Subcategory": "الفئة الفرعية",
+    "Brand": "العلامة التجارية", "ProductName": "المنتج",
+    "Channel": "قناة البيع", "PaymentMethod": "طريقة الدفع",
+    "CustomerSegment": "شريحة العملاء", "Gender": "الجنس",
+    "AgeBand": "الفئة العمرية",
+}
+
+# "X per Y" headers ("Net Sales per Order"): the unit after "لكل".
+AR_UNITS = {"Order": "طلب", "Unit": "وحدة", "Customer": "عميل",
+            "Units Sold": "وحدة مباعة", "Orders": "طلب"}
+
+AR_VALUES = {
+    "Riyadh": "الرياض", "Jeddah": "جدة", "Dammam": "الدمام", "Khobar": "الخبر",
+    "Makkah": "مكة", "Madinah": "المدينة المنورة", "Abha": "أبها",
+    "Buraydah": "بريدة", "Hail": "حائل", "Tabuk": "تبوك",
+    "Central": "الوسطى", "Eastern": "الشرقية", "Northern": "الشمالية",
+    "Southern": "الجنوبية", "Western": "الغربية",
+    "Express": "إكسبرس", "Mall": "مول", "Street": "شارع",
+    "Click & Collect": "الاستلام من الفرع", "Delivery": "التوصيل",
+    "In-Store": "داخل الفرع",
+    "Card": "بطاقة", "Cash": "نقدًا", "Online": "إلكتروني", "Wallet": "محفظة",
+    "Corporate": "الشركات", "Member": "الأعضاء", "Regular": "العاديون",
+    "Tourist": "السياح", "Female": "إناث", "Male": "ذكور",
+    "Not Specified": "غير محدد",
+    "Accessories": "الإكسسوارات", "Beverages": "المشروبات", "Food": "الأغذية",
+    "Snacks": "الوجبات الخفيفة",
+    "Bakery": "المخبوزات", "Biscuits": "البسكويت", "Candy": "الحلويات",
+    "Chips": "الشيبس", "Chocolate": "الشوكولاتة", "Coffee": "القهوة",
+    "Convenience": "المستلزمات اليومية", "Dairy": "الألبان",
+    "Electronics": "الإلكترونيات", "Frozen": "المجمدات", "Juice": "العصائر",
+    "Nuts": "المكسرات", "Personal Care": "العناية الشخصية",
+    "Ready Meals": "الوجبات الجاهزة", "Sandwiches": "الساندويتشات",
+    "Seasonal": "الموسمية", "Soft Drinks": "المشروبات الغازية", "Tea": "الشاي",
+    "Travel": "السفر", "Water": "المياه",
+    "January": "يناير", "February": "فبراير", "March": "مارس",
+    "April": "أبريل", "May": "مايو", "June": "يونيو", "July": "يوليو",
+    "August": "أغسطس", "September": "سبتمبر", "October": "أكتوبر",
+    "November": "نوفمبر", "December": "ديسمبر",
+    "Saturday": "السبت", "Sunday": "الأحد", "Monday": "الاثنين",
+    "Tuesday": "الثلاثاء", "Wednesday": "الأربعاء", "Thursday": "الخميس",
+    "Friday": "الجمعة", "TRUE": "نعم", "FALSE": "لا",
+}
+
+_DIVIDER = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
+_PER = re.compile(r"^(.+?) per (.+)$")
+
+
+def _cells(line):
+    """"| a | b |" -> ["a", "b"]; an escaped "\\|" stays inside its cell."""
+
+    inner = line.strip()
+    inner = inner[1:-1] if inner.endswith("|") else inner[1:]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", inner)]
+
+
+def arabic_label(label):
+    """Arabic for a table header, or the header itself if unknown."""
+
+    if label in AR_LABELS:
+        return AR_LABELS[label]
+    per = _PER.match(label)
+    if per and per.group(1) in AR_LABELS and per.group(2) in AR_UNITS:
+        return f"{AR_LABELS[per.group(1)]} لكل {AR_UNITS[per.group(2)]}"
+    year = re.match(r"^(.+) (\d{4})$", label)
+    if year and year.group(1) in AR_LABELS:
+        return f"{AR_LABELS[year.group(1)]} {year.group(2)}"
+    return label
+
+
+def localize_table(lines):
+    """Arabic headers and well-known values in markdown table lines."""
+
+    out = []
+    for index, line in enumerate(lines):
+        if not line.lstrip().startswith("|") or _DIVIDER.match(line.strip()):
+            out.append(line)
+            continue
+        header = index + 1 < len(lines) and _DIVIDER.match(lines[index + 1].strip())
+        cells = [arabic_label(c) if header else AR_VALUES.get(c, c)
+                 for c in _cells(line)]
+        out.append("| " + " | ".join(cells) + " |")
+    return out
+
+
+# The rest of the answer's visible text is written by the app from a small
+# set of sentences, so it is put into Arabic here, in code. (A language
+# model was tried first, 2026-11-20: qwen2.5:7b-instruct returned malformed
+# JSON, translated the quoted English it was told to keep, wrote a line in
+# Chinese, and added ~8 s plus a model swap per answer.) Free text from the
+# reading step (its assumptions) stays in English under an Arabic label.
+
+_SENTENCES = [
+    (re.compile(r"^A chart of this answer replaced the one in the Power BI "
+                r"report \(sign in on the right to see it\)\.?$"),
+     lambda m: "أُضيف رسم بياني لهذه الإجابة في تقرير Power BI بدل الرسم السابق "
+               "(سجّل الدخول على اليمين لعرضه)."),
+    (re.compile(r"^A chart of this answer replaced the one in the Power BI "
+                r"report \(sign in on the right to see it\)\. Note: (.+?)\.?$"),
+     lambda m: "أُضيف رسم بياني لهذه الإجابة في تقرير Power BI بدل الرسم السابق "
+               f"(سجّل الدخول على اليمين لعرضه). ملاحظة: {m.group(1)}."),
+    (re.compile(r"^No chart was added: (.+?)\.?$"),
+     lambda m: f"لم يُضف رسم بياني: {m.group(1)}."),
+    (re.compile(r"^Showing the first (\d+) of (\d+) rows\.?$"),
+     lambda m: f"عرض أول {m.group(1)} من {m.group(2)} صفًا."),
+    (re.compile(r"^No data matches this question.*$"),
+     lambda m: "لا توجد بيانات تطابق هذا السؤال (مثلًا تاريخ بعد آخر يوم في "
+               "البيانات)."),
+    (re.compile(r"^Note: (.+?)\.?$"),
+     lambda m: f"ملاحظة: {_note(m.group(1)) or m.group(1)}."),
+    (re.compile(r"^No query was executed\. Trace: (`[^`]+`)\.?$"),
+     lambda m: f"لم يُنفَّذ أي استعلام. رقم التتبع: {m.group(1)}"),
+    (re.compile(r"^Trace: (`[^`]+`)\.?$"), lambda m: f"رقم التتبع: {m.group(1)}"),
+    (re.compile(r"^This doesn't seem to be about the sales data.*$"),
+     lambda m: "يبدو أن هذا السؤال لا يتعلق ببيانات المبيعات، لذلك لم يُنفَّذ "
+               "أي استعلام. اسأل عن المبيعات أو الأرباح أو الفروع أو المنتجات "
+               "أو العملاء أو التواريخ."),
+    (re.compile(r"^The query was valid but Power BI returned an error: (.+)$"),
+     lambda m: f"الاستعلام صحيح لكن Power BI أعاد خطأ: {m.group(1)}"),
+    (re.compile(r"^\*\*Error:\*\* (.+)$"), lambda m: f"**خطأ:** {m.group(1)}"),
+]
+
+# Items of the "Read ..." line.
+_READ_ITEMS = [
+    (re.compile(r'^the Arabic question as (".*")$'),
+     lambda m: f"السؤال العربي على أنه {m.group(1)}"),
+    (re.compile(r'^the question as (".*")$'),
+     lambda m: f"وصيغ للاستعلام على أنه {m.group(1)}"),
+    (re.compile(r"^Ramadan (\d{4}) AH as Ramadan (\d{4})$"),
+     lambda m: f"رمضان {m.group(1)} هـ على أنه رمضان {m.group(2)}م"),
+    (re.compile(r"^Eid al-Fitr (\d{4}) AH as Eid al-Fitr (\d{4})$"),
+     lambda m: f"عيد الفطر {m.group(1)} هـ على أنه عيد الفطر {m.group(2)}م"),
+    (re.compile(r"^Eid al-Adha (\d{4}) as (\S+) to (\S+)$"),
+     lambda m: f"عيد الأضحى {m.group(1)} على أنه من {m.group(2)} إلى {m.group(3)}"),
+    (re.compile(r"^Hijri month (\d+)/(\d{4}) AH as (\S+) to (\S+)$"),
+     lambda m: f"الشهر الهجري {m.group(1)}/{m.group(2)} هـ على أنه من "
+               f"{m.group(3)} إلى {m.group(4)}"),
+    (re.compile(r"^the Hijri year (\d{4}) AH as (\S+) to (\S+)$"),
+     lambda m: f"السنة الهجرية {m.group(1)} هـ على أنها من {m.group(2)} "
+               f"إلى {m.group(3)}"),
+]
+
+
+_MONTH_ABBR = {"Jan": "يناير", "Feb": "فبراير", "Mar": "مارس", "Apr": "أبريل",
+               "May": "مايو", "Jun": "يونيو", "Jul": "يوليو", "Aug": "أغسطس",
+               "Sep": "سبتمبر", "Oct": "أكتوبر", "Nov": "نوفمبر", "Dec": "ديسمبر"}
+_HOLIDAYS = {"Ramadan": "رمضان", "Eid al-Fitr": "عيد الفطر",
+             "National Day": "اليوم الوطني", "Saudi National Day": "اليوم الوطني",
+             "White Friday": "الجمعة البيضاء"}
+_DAY_MONTH = re.compile(r"\b(\d{1,2}) (" + "|".join(_MONTH_ABBR) + r")\b")
+
+
+def _dates(text):
+    """"01 Mar to 29 Mar 2025" -> "1 مارس إلى 29 مارس 2025"."""
+
+    text = _DAY_MONTH.sub(lambda m: f"{int(m.group(1))} {_MONTH_ABBR[m.group(2)]}", text)
+    return text.replace(" to ", " إلى ")
+
+
+_HOLIDAY = "|".join(re.escape(h) for h in sorted(_HOLIDAYS, key=len, reverse=True))
+_NOTES = [
+    (re.compile(rf"^({_HOLIDAY}) (\d{{4}}) is (.+)$"),
+     lambda m: f"{_HOLIDAYS[m.group(1)]} {m.group(2)} من {_dates(m.group(3))}"),
+    (re.compile(rf'^(".+") as ({_HOLIDAY}) (\d{{4}}) \((.+)\)$'),
+     lambda m: f"{m.group(1)} على أنه {_HOLIDAYS[m.group(2)]} {m.group(3)} "
+               f"({_dates(m.group(4))})"),
+    (re.compile(r"^growth against the year before$"),
+     lambda m: "النمو مقارنة بالسنة السابقة"),
+    (re.compile(r"^growth from (\d{4}) to (\d{4}), the first and last years in the data$"),
+     lambda m: f"النمو من {m.group(1)} إلى {m.group(2)}، أول وآخر سنة في البيانات"),
+    (re.compile(r"^growth from (\d{4}) to (\d{4})( \(year to date\))?$"),
+     lambda m: f"النمو من {m.group(1)} إلى {m.group(2)}"
+               + (" (حتى تاريخه)" if m.group(3) else "")),
+    (re.compile(r"^(.+)'s share of each total$"),
+     lambda m: f"حصة {AR_VALUES.get(m.group(1), m.group(1))} من كل إجمالي"),
+    (re.compile(r"^ranked by change %$"), lambda m: "مرتبة حسب نسبة التغير"),
+    (re.compile(r"^no measure named, so net sales$"),
+     lambda m: "لم يُذكر مقياس، لذا صافي المبيعات"),
+    (re.compile(r"^no dates are known for (.+)$"),
+     lambda m: f"لا تتوفر تواريخ لـ {m.group(1)}"),
+]
+
+
+def _note(text):
+    """Arabic for a note the app writes, or ``None``."""
+
+    for pattern, write in _READ_ITEMS + _NOTES:
+        match = pattern.match(text)
+        if match:
+            return write(match)
+    return None
+
+
+def _read_line(text):
+    """"Read a; b; c." -> Arabic for the known items; the others (the
+    reading step's own assumptions) follow in English under a label."""
+
+    items = [i.strip() for i in text[len("Read "):].rstrip(".").split("; ") if i.strip()]
+    known, other = [], []
+    for item in items:
+        arabic = _note(item)
+        if arabic:
+            known.append(arabic)
+        else:
+            other.append(item)
+    line = ("فُهم " + "؛ ".join(known) + ".") if known else ""
+    if other:
+        line += (" " if line else "") + "افتراضات (بالإنجليزية): " + "; ".join(other) + "."
+    return line
+
+
+def arabic_sentence(text):
+    """Arabic for one line the app writes, or ``None`` if it is not one."""
+
+    if text.startswith("Read "):
+        return _read_line(text)
+    for pattern, write in _SENTENCES:
+        match = pattern.match(text)
+        if match:
+            return write(match)
+    return None
+
+
+_WRAP = re.compile(r"^(\*\*|_)(.*)\1$", re.S)
+
+
+def localize_answer(answer, details_marker="**Query plan and DAX**"):
+    """The answer with its visible part in Arabic: the app's own sentences
+    and the table's headers and well-known values. Everything from
+    ``details_marker`` on (plan, DAX, trace), code blocks and unknown text
+    stay as they are."""
+
+    body, marker, rest = str(answer).partition(details_marker)
+    lines = localize_table(body.split("\n"))
+    in_code = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not stripped or stripped.startswith("|") or has_arabic(stripped):
+            continue
+        wrap = _WRAP.match(stripped)
+        mark = wrap.group(1) if wrap and not stripped.startswith("**Error:**") else ""
+        text = wrap.group(2).strip() if mark else stripped
+        arabic = arabic_sentence(text)
+        if arabic:
+            lines[index] = f"{mark}{arabic}{mark}"
+    return "\n".join(lines) + marker + rest
