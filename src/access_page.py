@@ -18,6 +18,12 @@ import streamlit as st
 
 from src.security import audit, users
 
+EMAIL_HELP = ("Results this user emails from the chat go out on their behalf: "
+              "their name as the sender ('Sara Ali via InsightPilot', from the "
+              "shared sending account), replies to this address, and a copy to "
+              "it. \"Email this to me\" also goes here. Leave empty to send as "
+              "InsightPilot.")
+
 SHORT_LABELS = {
     "power_bi": "Power BI",
     "documents": "Documents",
@@ -77,6 +83,7 @@ def _users_tab(data, me, folders):
         rows.append({
             "Username": name,
             "Name": user["display_name"],
+            "Email": user.get("email") or "-",
             "Active": user["active"],
             "Permissions": ", ".join(SHORT_LABELS[p] for p in user["permissions"]) or "none",
             "Folders": ("all" if user["all_folders"] else ", ".join(user["folders"]) or "none")
@@ -96,6 +103,9 @@ def _users_tab(data, me, folders):
             a, b = st.columns(2)
             username = a.text_input("Username", key="acc_new_username")
             display = b.text_input("Display name", key="acc_new_display")
+            email = st.text_input(
+                "Email address", key="acc_new_email", placeholder="name@company.com",
+                help=EMAIL_HELP)
             st.caption("Permissions")
             chosen = [p for p, label in users.PERMISSIONS.items()
                       if st.checkbox(label, key=f"acc_new_perm_{p}",
@@ -111,7 +121,7 @@ def _users_tab(data, me, folders):
             password = _temporary_password()
             name = _apply(lambda d: users.create_user(
                 d, username, password, display, chosen, picked, all_folders,
-                must_change=True), "", "user_created", me,
+                must_change=True, email=email), "", "user_created", me,
                 user=str(username).strip().lower()[:64], permissions=chosen,
                 folders="all" if all_folders else picked)
             if name:
@@ -134,6 +144,9 @@ def _users_tab(data, me, folders):
                                key=f"{prefix}_display")
         active = b.checkbox("Active (can sign in)", value=user["active"],
                             key=f"{prefix}_active", disabled=selected == me)
+        email = st.text_input("Email address", value=user.get("email", ""),
+                              key=f"{prefix}_email", placeholder="name@company.com",
+                              help=EMAIL_HELP)
         st.caption("Permissions")
         chosen = [p for p, label in users.PERMISSIONS.items()
                   if st.checkbox(label, value=p in user["permissions"],
@@ -152,7 +165,8 @@ def _users_tab(data, me, folders):
             active = True
         if _apply(lambda d: users.update_user(
                 d, selected, me, display_name=display, permissions=chosen,
-                active=active, all_folders=all_folders, folders=picked),
+                active=active, all_folders=all_folders, folders=picked,
+                email=email),
                 f"Changes to **{selected}** saved.", "user_updated", me,
                 user=selected, permissions=chosen, active=active,
                 folders="all" if all_folders else picked):

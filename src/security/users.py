@@ -5,7 +5,8 @@ Stored in ``config/users.json`` (gitignored, like the other settings):
     {"version": 1,
      "policy": {"min_password_length": 10, ...},
      "users": {"sara": {"display_name": "Sara Ali",
-                        "password": "scrypt$16384$8$1$<salt>$<hash>",
+                        "email": "sara@example.com",
+                        "password":"scrypt$16384$8$1$<salt>$<hash>",
                         "permissions": ["power_bi", "documents"],
                         "folders": ["102"], "all_folders": false,
                         "active": true, "must_change_password": true,
@@ -60,6 +61,7 @@ POLICY_LIMITS = {
 }
 
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._@-]{1,63}")
+EMAIL = re.compile(r"[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}")
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -170,9 +172,22 @@ def clean_policy(policy):
     return out
 
 
+def clean_email(address):
+    """A user's email address, lower case, or "" for none. Emails sent from
+    the chat go out on their behalf: their name as the sender, replies to
+    this address, and a copy to it (src/actions/executors.py)."""
+
+    text = str(address or "").strip().lower()
+    if text and not EMAIL.fullmatch(text):
+        raise AccessError(f"'{text}' is not an email address (name@domain.com).")
+    return text
+
+
 def _normal_user(user):
+    email = str(user.get("email") or "").strip().lower()
     return {
         "display_name": str(user.get("display_name") or ""),
+        "email": email if EMAIL.fullmatch(email) else "",
         "password": str(user.get("password") or ""),
         "permissions": [p for p in ALL_PERMISSIONS if p in (user.get("permissions") or [])],
         "folders": sorted({str(f) for f in user.get("folders") or []
@@ -223,10 +238,12 @@ def _require_manager_left(data, before):
 # ----------------------------------------------------------------- users
 
 def create_user(data, username, password, display_name="", permissions=(),
-                folders=(), all_folders=False, must_change=True, now=None):
+                folders=(), all_folders=False, must_change=True, now=None,
+                email=""):
     username = clean_username(username)
     if username in data["users"]:
         raise AccessError(f"The username '{username}' is already taken.")
+    email = clean_email(email)
     problem = password_problem(password, username, data["policy"])
     if problem:
         raise AccessError(problem)
@@ -235,6 +252,7 @@ def create_user(data, username, password, display_name="", permissions=(),
         raise AccessError("Unknown permission: " + ", ".join(sorted(unknown)))
     data["users"][username] = _normal_user({
         "display_name": display_name.strip()[:80] or username,
+        "email": email,
         "password": hash_password(password),
         "permissions": list(permissions),
         "folders": _clean_folders(folders),
@@ -245,21 +263,26 @@ def create_user(data, username, password, display_name="", permissions=(),
     return username
 
 
-def create_first_admin(data, username, password, display_name="", now=None):
+def create_first_admin(data, username, password, display_name="", now=None,
+                       email=""):
     if has_users(data):
         raise AccessError("An administrator already exists.")
     return create_user(data, username, password, display_name, ALL_PERMISSIONS,
-                       all_folders=True, must_change=False, now=now)
+                       all_folders=True, must_change=False, now=now, email=email)
 
 
 def update_user(data, username, acting, display_name=None, permissions=None,
-                active=None, all_folders=None, folders=None):
+                active=None, all_folders=None, folders=None, email=None):
     user = get(data, username)
     if user is None:
         raise AccessError(f"There is no user '{username}'.")
+    if email is not None:
+        email = clean_email(email)          # checked before anything changes
     before = copy.deepcopy(data["users"])
     if display_name is not None:
         user["display_name"] = display_name.strip()[:80] or username
+    if email is not None:
+        user["email"] = email
     if permissions is not None:
         unknown = set(permissions) - set(ALL_PERMISSIONS)
         if unknown:
@@ -493,6 +516,16 @@ def set_folder_access(data, folder_id, usernames):
             user["folders"] = [f for f in user["folders"] if f != folder_id]
             removed.append(name)
     return added, removed
+
+
+def sender(data, username):
+    """``{"name", "email"}`` of a user who has an email address, else
+    ``None``: emails they send from the app go out on their behalf."""
+
+    user = get(data, username)
+    if not user or not user.get("email"):
+        return None
+    return {"name": user["display_name"] or str(username), "email": user["email"]}
 
 
 def public(user):

@@ -18,7 +18,7 @@ from pathlib import Path
 import streamlit as st
 
 from src import settings as app_settings
-from src.actions import address_book, chart, service, visual_data
+from src.actions import address_book, chart, executors, service, visual_data
 from src.actions import render as content
 from src.actions.validate import problems
 
@@ -86,8 +86,9 @@ def start(parsed, prompt, settings, self_address):
                 "There is no answer to act on yet. Ask a data question first (for "
                 "example *Net sales by region in 2025*), then ask me to email, post, "
                 "export it or create tasks from it."}
+    user = st.session_state.get("auth_user") or ""
     draft = service.create_draft(parsed, context, prompt, settings, self_address,
-                                 user=st.session_state.get("auth_user") or "")
+                                 user=user, sender=current_sender(user))
     # The email's chart picture follows the visual shown in the report for
     # this answer, with the type chosen in the chart type selector.
     if draft["context"].get("visual_type"):
@@ -244,6 +245,14 @@ def render(draft, settings, self_address):
                 f'<div class="ip-card-sub">About: {html.escape(context["question"] or "")}'
                 f" · expires at {expires}</div>")
         if kind == "email":
+            sender = executors.sender_of(draft)
+            if sender:
+                st.caption(f"From **{executors.from_name(draft, settings)}** · replies "
+                           f"go to {sender['email']}, and you get a copy.")
+            else:
+                st.caption(f"From **{executors.from_name(draft, settings)}**. Ask an "
+                           "administrator to add your email address (Users page) to "
+                           "send on your own behalf.")
             options = _recipient_options(draft, settings, self_address)
             st.multiselect("To", list(options), default=[r["email"] for r in
                                                          draft["recipients"]],
@@ -382,10 +391,28 @@ def _outcome(draft):
         st.caption(f"{label} draft {words.get(status, status)}.")
 
 
-def self_address_for(settings, query_account=None):
-    """Where "email this to me" goes: the sending account when email goes out
-    through SMTP, else the signed-in Microsoft account."""
+def current_sender(username):
+    """``{"name", "email"}`` of the signed-in app user when they have an
+    email address (Users page), else ``None``: emails go out as the app."""
 
+    if not username:
+        return None
+    from src.security import users
+
+    try:
+        return users.sender(users.load(), username)
+    except RuntimeError:          # unreadable users file: send as the app
+        return None
+
+
+def self_address_for(settings, query_account=None, username=None):
+    """Where "email this to me" goes: the signed-in user's own address when
+    one is set on the Users page; otherwise the sending account when email
+    goes out through SMTP, else the signed-in Microsoft account."""
+
+    sender = current_sender(username)
+    if sender:
+        return sender["email"]
     actions = settings["actions"]
     if actions["email_via"] == "smtp" and actions["smtp_username"]:
         return actions["smtp_username"]

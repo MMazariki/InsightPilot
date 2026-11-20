@@ -812,9 +812,11 @@ with chat_column, st.container(border=True, key="chat_card"):
         prompt = st.session_state.queued_prompt
         st.session_state.queued_prompt = None
 
-    # The signed-in account: "email this to me" goes there.
+    # "Email this to me" goes to the signed-in user's own address (Users
+    # page), else to the sending or Microsoft account.
     ACTION_SELF = action_card.self_address_for(
-        SETTINGS, current_query_account(SETTINGS["powerbi"]["username"]))
+        SETTINGS, current_query_account(SETTINGS["powerbi"]["username"]),
+        username=CURRENT_USER["username"])
 
     with chat_container:
 

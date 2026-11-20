@@ -27,6 +27,7 @@ def record(event, draft, log=None, **detail):
         "time": dt.datetime.now().isoformat(timespec="seconds"),
         "event": event,
         "user": draft.get("user", ""),
+        "on_behalf_of": (draft.get("sender") or {}).get("email", ""),
         "draft_id": draft.get("id"),
         "kind": draft.get("kind"),
         "request": draft.get("request", "")[:300],

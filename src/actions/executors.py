@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from src.actions import chart, render
+from src.actions import address_book, chart, render
 
 ROOT = Path(__file__).resolve().parents[2]
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -186,6 +186,36 @@ def _chart(draft):
         return None
 
 
+def sender_of(draft):
+    """The user the email is sent on behalf of (``{"name", "email"}``), or
+    ``None`` when it goes out as the app."""
+
+    sender = draft.get("sender")
+    if isinstance(sender, dict) and address_book.is_email(sender.get("email", "")):
+        return {"name": " ".join(str(sender.get("name") or "").split()) or sender["email"],
+                "email": sender["email"].strip().lower()}
+    return None
+
+
+def copy_to_sender(draft):
+    """The sender, as a Cc recipient, unless they are already a recipient."""
+
+    sender = sender_of(draft)
+    if sender and sender["email"] not in {r["email"].lower() for r in draft["recipients"]}:
+        return [sender]
+    return []
+
+
+def from_name(draft, settings):
+    """The sender name shown: "Sara Ali via InsightPilot" on behalf of a
+    user. The address stays the sending account: mail servers (Gmail) only
+    send as their own account, so the user is the Reply-To instead."""
+
+    app = settings["actions"]["smtp_from_name"] or "InsightPilot"
+    sender = sender_of(draft)
+    return f"{sender['name']} via {app}" if sender else app
+
+
 def smtp_message(draft, settings):
     from email.message import EmailMessage
     from email.utils import formataddr, make_msgid
@@ -193,9 +223,15 @@ def smtp_message(draft, settings):
     actions = settings["actions"]
     message = EmailMessage()
     message["Subject"] = draft["subject"]
-    message["From"] = formataddr((actions["smtp_from_name"], actions["smtp_username"]))
+    message["From"] = formataddr((from_name(draft, settings), actions["smtp_username"]))
     message["To"] = ", ".join(formataddr((r["name"], r["email"]))
                               for r in draft["recipients"])
+    sender = sender_of(draft)
+    if sender:
+        message["Reply-To"] = formataddr((sender["name"], sender["email"]))
+        copy = copy_to_sender(draft)
+        if copy:
+            message["Cc"] = ", ".join(formataddr((r["name"], r["email"])) for r in copy)
     message["Message-ID"] = make_msgid(domain=actions["smtp_username"].rsplit("@", 1)[-1])
     message.set_content(render.email_text(draft["context"], draft.get("note", "")) + "\n\n"
                         + render.footer(draft["context"]))
@@ -253,6 +289,12 @@ def run_email_smtp(draft, settings, secrets=None, smtp_factory=None, **_):
     if refused:
         return {"ok": False, "detail": "Sent to " + (", ".join(sent) or "nobody")
                 + "; refused by the server: " + ", ".join(refused)}
+    sender = sender_of(draft)
+    if sender:
+        copy = " and a copy to you" if copy_to_sender(draft) else ""
+        return {"ok": True, "detail": f"Sent on behalf of {sender['name']} to "
+                + ", ".join(sent) + f"{copy}, from {actions['smtp_username']}; "
+                f"replies go to {sender['email']}."}
     return {"ok": True, "detail": "Sent from " + actions["smtp_username"] + " to "
             + ", ".join(sent) + " (a copy is in that account's Sent folder)."}
 
@@ -290,6 +332,17 @@ def run_email_graph(draft, settings, token_provider=None, http=None, **_):
         "toRecipients": [{"emailAddress": {"address": r["email"], "name": r["name"]}}
                          for r in draft["recipients"]],
     }
+    # Graph sends from the signed-in Microsoft account; on behalf of a user,
+    # replies go to them and they get a copy.
+    sender = sender_of(draft)
+    if sender:
+        message["replyTo"] = [{"emailAddress": {"address": sender["email"],
+                                                "name": sender["name"]}}]
+        copy = copy_to_sender(draft)
+        if copy:
+            message["ccRecipients"] = [{"emailAddress": {"address": r["email"],
+                                                         "name": r["name"]}}
+                                       for r in copy]
     files = []
     if picture:
         files.append({"@odata.type": "#microsoft.graph.fileAttachment", "name": "chart.png",

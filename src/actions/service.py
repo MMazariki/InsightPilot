@@ -34,9 +34,10 @@ def context_from(question, last_result, notes=None, answered_at=""):
 
 
 def create_draft(parsed, context, request, settings, self_address="", now=None, log=None,
-                 user=""):
+                 user="", sender=None):
     """``user``: the signed-in user (or "alert by <user>"), written to the
-    action log with every event of this draft."""
+    action log with every event of this draft. ``sender``: ``{"name",
+    "email"}`` of the user an email goes out on behalf of, or ``None``."""
 
     now = now or time.time()
     actions = settings["actions"]
@@ -45,6 +46,7 @@ def create_draft(parsed, context, request, settings, self_address="", now=None, 
         "kind": parsed["kind"],
         "origin": ORIGIN,
         "user": user,
+        "sender": dict(sender) if sender else None,
         "request": request,
         "status": "pending",
         "shown": False,

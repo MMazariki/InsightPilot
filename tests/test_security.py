@@ -497,3 +497,49 @@ def test_action_needs_the_actions_permission(make_app):
     assert app.session_state.action_drafts == {}
     assert "not allowed to run actions" in app.session_state.messages[-1]["content"]
     assert not [b for b in app.button if b.key and b.key.startswith("quick_")]
+
+
+def test_users_have_an_optional_checked_email_address():
+    data = users.empty()
+    users.create_first_admin(data, "admin", "a-long-password-1")
+    users.create_user(data, "sara", "a-long-password-1", "Sara Ali",
+                      email=" Sara@Company.com ")
+    assert data["users"]["sara"]["email"] == "sara@company.com"
+    assert users.sender(data, "sara") == {"name": "Sara Ali",
+                                          "email": "sara@company.com"}
+    with pytest.raises(users.AccessError):
+        users.create_user(data, "omar", "a-long-password-1", email="omar@")
+    users.create_user(data, "omar", "a-long-password-1")
+    assert data["users"]["omar"]["email"] == "" and users.sender(data, "omar") is None
+    # A bad address changes nothing; an empty one removes it.
+    with pytest.raises(users.AccessError):
+        users.update_user(data, "sara", "admin", display_name="New", email="nope")
+    assert data["users"]["sara"]["display_name"] == "Sara Ali"
+    users.update_user(data, "sara", "admin", email="")
+    assert users.sender(data, "sara") is None
+
+
+def test_users_saved_before_email_addresses_load_without_one(tmp_path):
+    path = tmp_path / "old.json"
+    data = users.empty()
+    users.create_user(data, "sara", "a-long-password-1")
+    del data["users"]["sara"]["email"]
+    users.save(data, path)
+    assert users.load(path)["users"]["sara"]["email"] == ""
+
+
+def test_email_this_to_me_goes_to_the_users_own_address(tmp_path):
+    from src import action_card
+
+    data = users.load()
+    users.create_user(data, "sara", "a-long-password-1", "Sara Ali",
+                      email="sara@company.com")
+    users.save(data)
+    settings = {"actions": {"email_via": "smtp", "smtp_username": "shared@gmail.com"},
+                "powerbi": {"username": ""}}
+    assert action_card.self_address_for(settings, username="sara") == "sara@company.com"
+    assert action_card.self_address_for(settings, username="tester") == "shared@gmail.com"
+    assert action_card.self_address_for(settings) == "shared@gmail.com"
+    assert action_card.current_sender("sara") == {"name": "Sara Ali",
+                                                  "email": "sara@company.com"}
+    assert action_card.current_sender("") is None

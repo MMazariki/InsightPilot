@@ -174,7 +174,7 @@ def render(me, now=None):
     now = now or dt.datetime.now()
     settings = app_settings.load()
     secrets = app_settings.load_secrets()
-    self_address = self_address_for(settings)
+    self_address = self_address_for(settings, username=me)
 
     title, back = st.columns([5, 1.3], vertical_alignment="bottom")
     with title:

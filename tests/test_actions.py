@@ -573,3 +573,69 @@ def test_action_settings_validate():
     assert clean["actions"]["address_book"][0]["aliases"] == ["x", "y"]
     assert len(errors) == 3
     assert app_settings.is_default(clean)       # actions are not part of the measurement
+
+
+# ---- sending on behalf of the signed-in user ---------------------------
+
+SARA = {"name": "Sara Ali", "email": "sara@company.com"}
+
+
+def _sara_draft(text, tmp_path, settings, sender=SARA):
+    parsed = detect.parse(text, TODAY)
+    return service.create_draft(parsed, CONTEXT, text, settings, "sara@company.com",
+                                log=tmp_path / "a.jsonl", user="sara", sender=sender)
+
+
+def test_smtp_sends_on_behalf_of_the_user(tmp_path):
+    _Smtp.sent = []
+    settings = _smtp_settings()
+    draft = _sara_draft("email this to Ahmed", tmp_path, settings)
+    result = executors.run_email(draft, settings, secrets={"smtp_password": "app"},
+                                 smtp_factory=_Smtp)
+    assert result["ok"], result
+    message = _Smtp.sent[0]
+    # The address stays the sending account (Gmail sends only as itself).
+    assert message["From"] == "Sara Ali via InsightPilot <sender@company.com>"
+    assert message["Reply-To"] == "Sara Ali <sara@company.com>"
+    assert message["Cc"] == "Sara Ali <sara@company.com>"
+    assert "on behalf of Sara Ali" in result["detail"]
+    assert "replies go to sara@company.com" in result["detail"]
+    audit_lines = (tmp_path / "a.jsonl").read_text(encoding="utf-8")
+    assert '"on_behalf_of": "sara@company.com"' in audit_lines
+
+
+def test_no_copy_when_the_user_is_already_a_recipient(tmp_path):
+    _Smtp.sent = []
+    settings = _smtp_settings()
+    draft = _sara_draft("email this to me", tmp_path, settings)
+    assert [r["email"] for r in draft["recipients"]] == ["sara@company.com"]
+    executors.run_email(draft, settings, secrets={"smtp_password": "app"},
+                        smtp_factory=_Smtp)
+    message = _Smtp.sent[0]
+    assert message["Cc"] is None and message["Reply-To"] == "Sara Ali <sara@company.com>"
+
+
+def test_without_an_email_address_it_goes_out_as_the_app(tmp_path):
+    _Smtp.sent = []
+    settings = _smtp_settings()
+    draft = _sara_draft("email this to Ahmed", tmp_path, settings, sender=None)
+    executors.run_email(draft, settings, secrets={"smtp_password": "app"},
+                        smtp_factory=_Smtp)
+    message = _Smtp.sent[0]
+    assert message["From"] == "InsightPilot <sender@company.com>"
+    assert message["Reply-To"] is None and message["Cc"] is None
+    # A malformed sender is ignored the same way.
+    assert executors.sender_of({"sender": {"name": "x", "email": "not-an-address"}}) is None
+
+
+def test_graph_mail_on_behalf_sets_reply_to_and_copy(tmp_path):
+    settings = _settings()
+    draft = _sara_draft("email this to Ahmed", tmp_path, settings)
+    http = _Http(_Response(202))
+    assert executors.run_email(draft, settings, token_provider=lambda s: "T",
+                               http=http)["ok"]
+    message = http.calls[0][2]["json"]["message"]
+    assert message["replyTo"] == [{"emailAddress": {"address": "sara@company.com",
+                                                    "name": "Sara Ali"}}]
+    assert [r["emailAddress"]["address"] for r in message["ccRecipients"]] == [
+        "sara@company.com"]

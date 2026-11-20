@@ -271,9 +271,13 @@ def _email_draft(alert, result, settings, self_address, log=None):
     parsed = {"kind": "email", "question": None, "recipients": list(alert["recipients"]),
               "note": note, "format": "xlsx", "per_row": False, "row_filter": None,
               "task_text": "", "due": None}
+    from src.action_card import current_sender
+
+    # Sent on behalf of the alert's creator when they have an email address.
     draft = service.create_draft(parsed, context, f"[Alert: {alert['name']}]", settings,
                                  self_address, log=log,
-                                 user=f"alert by {alert.get('created_by') or 'unknown'}")
+                                 user=f"alert by {alert.get('created_by') or 'unknown'}",
+                                 sender=current_sender(alert.get("created_by")))
     draft["subject"] = (f"InsightPilot alert: {alert['name']}" if alert["condition"]
                         else f"InsightPilot report: {alert['name']}")[:200]
     draft["attach"] = bool(alert.get("attach")) and bool(context["rows"])
@@ -346,9 +350,10 @@ def run_due(now=None, **kwargs):
         return []
     settings = app_settings.load()
     secrets_ = app_settings.load_secrets()
-    self_address = self_address_for(settings)
     done = []
     for alert in alerts:
+        # "Me" is the alert's creator: their own address when they have one.
+        self_address = self_address_for(settings, username=alert.get("created_by"))
         # Marked first: a failing check is not retried every minute.
         mark_run(alert["id"], {"status": "running", "detail": ""}, now.date())
         entry = run(alert, settings, secrets_, self_address, now=now, **kwargs)
