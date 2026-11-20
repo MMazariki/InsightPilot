@@ -3,8 +3,10 @@
 Uses the Web Speech API (``speechSynthesis``): nothing to install, works
 offline. Local voices (the Windows voices) are preferred, so the text stays
 on this computer; a network voice is used only if the browser has no local
-English voice. Long texts are spoken sentence by sentence (one long
-utterance stops after about 15 seconds in Chromium browsers).
+voice in the answer's language. An answer that is mostly Arabic is spoken
+with an Arabic voice (or the button says none is installed). Long texts are
+spoken sentence by sentence (one long utterance stops after about 15
+seconds in Chromium browsers).
 """
 
 import json
@@ -27,8 +29,20 @@ def speakable(text):
 
 
 def sentences(text):
-    parts = re.split(r"(?<=[.!?;:])\s+", speakable(text))
+    # Arabic question mark, semicolon and comma end sentences too.
+    parts = re.split(r"(?<=[.!?;:؟؛])\s+", speakable(text))
     return [p for p in parts if p.strip()]
+
+
+_ARABIC = re.compile(r"[؀-ۿ]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def language(text):
+    """"ar" when the text is mostly Arabic letters, else "en"."""
+
+    text = str(text or "")
+    return "ar" if len(_ARABIC.findall(text)) > len(_LATIN.findall(text)) else "en"
 
 
 _TEMPLATE = """
@@ -65,8 +79,10 @@ _TEMPLATE = """
   const owner = () => { try { return window.parent.__ipSpeaking; } catch (e) { return null; } };
   const setOwner = (v) => { try { window.parent.__ipSpeaking = v; } catch (e) {} };
 
+  const lang = __LANG__;
   function pickVoice() {
-    const voices = synth.getVoices().filter(v => /^en(-|_|$)/i.test(v.lang));
+    const wanted = new RegExp("^" + lang + "(-|_|$)", "i");
+    const voices = synth.getVoices().filter(v => wanted.test(v.lang));
     return voices.find(v => v.localService && /natural|aria|jenny|guy/i.test(v.name))
         || voices.find(v => v.localService && v.default)
         || voices.find(v => v.localService)
@@ -83,9 +99,17 @@ _TEMPLATE = """
     setOwner(id);
     show(true);
     const voice = pickVoice();
+    if (!voice && lang === "ar") {
+      // An English voice reading Arabic says nothing useful.
+      show(false); setOwner(null);
+      note.textContent = "No Arabic voice in this browser (Windows: Settings > " +
+                         "Time & language > Speech > Add voices > Arabic).";
+      return;
+    }
     parts.forEach((text, index) => {
       const u = new SpeechSynthesisUtterance(text);
-      if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = "en-US"; }
+      if (voice) { u.voice = voice; u.lang = voice.lang; }
+      else { u.lang = lang === "ar" ? "ar-SA" : "en-US"; }
       u.rate = __RATE__;
       if (index === parts.length - 1) {
         u.onend = () => { if (owner() === id) { setOwner(null); } show(false); };
@@ -115,6 +139,7 @@ def read_aloud_button(text, key, rate=1.0):
     if not parts:
         return
     html = (_TEMPLATE.replace("__PARTS__", json.dumps(parts))
+            .replace("__LANG__", json.dumps(language(text)))
             .replace("__ID__", json.dumps(str(key)))
             .replace("__RATE__", json.dumps(min(max(float(rate), 0.5), 2.0))))
     components.html(html, height=40)

@@ -29,6 +29,63 @@ class FolderError(ValueError):
     """The folder number is missing, malformed or has no documents."""
 
 
+# Names in a folder's documents ("The Lombard Hotel", "San Francisco"): they
+# help speech recognition spell them and the Arabic translation recognise
+# them when they are said in Arabic ("لوم بورد" was "Lombard", 2026-11-20).
+_NAME = re.compile(r"\b(?:[A-Z][a-z]+|[A-Z]{2,})(?:[ -](?:[A-Z][a-z]+|[A-Z]{2,}|of|de|al))*"
+                   r"(?<![ -]of)(?<![ -]de)(?<![ -]al)\b")
+_NOT_NAMES = {"The", "A", "An", "This", "That", "These", "Those", "It", "We", "You",
+              "Our", "Your", "In", "On", "At", "For", "With", "From", "To", "If",
+              "And", "Or", "But", "As", "By", "All", "Each", "Every", "Page", "Book",
+              "Call", "Visit", "See", "Enjoy", "Stay", "Contact", "Prices", "Price"}
+
+
+# A name ends at one of these ("The Lombard Hotel Friendly" in the PDF text
+# is "The Lombard Hotel" followed by the next line's first word).
+_HEADS = {"Hotel", "Hotels", "Resort", "Inn", "Park", "Bay", "Valley", "City",
+          "Street", "Road", "Avenue", "Center", "Centre", "Island", "Mall",
+          "Tower", "Bridge", "Beach", "Museum", "Airport", "Square", "Station",
+          "Company", "Group", "Bank", "University", "Hospital", "Ministry",
+          "Authority", "Department", "Ltd", "Inc", "LLC"}
+
+
+def document_names(texts, limit=60):
+    """The most frequent names in ``texts``: phrases ending in a head noun
+    ("The Lombard Hotel", "San Francisco Bay"), short capitalised phrases
+    ("Las Vegas") and distinctive single words ("Lombard"). Longer names
+    come first: they carry the single words with them."""
+
+    counts = {}
+    headed = set()
+
+    def add(name, is_headed=False):
+        words = name.split()
+        if len(words) > 1 and len(set(words)) == 1:      # "Dubai Dubai"
+            return
+        counts[name] = counts.get(name, 0) + 1
+        if is_headed:
+            headed.add(name)
+
+    for text in texts:
+        for match in _NAME.finditer(text):
+            words = match.group(0).split()
+            if words[0] in _NOT_NAMES and words[0] != "The":
+                words = words[1:]
+            head = next((i for i, w in enumerate(words) if w in _HEADS and i > 0), None)
+            if head is not None and head <= 3:
+                add(" ".join(words[:head + 1]), True)
+            elif 2 <= len(words) <= 3 and words[0] != "The":
+                add(" ".join(words))
+            for word in words:
+                if len(word) >= 4 and word not in _NOT_NAMES and word not in _HEADS:
+                    add(word)
+    # Named places and organisations first ("The Lombard Hotel"), then
+    # other phrases, then single words; more frequent first in each.
+    ranked = sorted(counts, key=lambda n: (n not in headed, len(n.split()) == 1,
+                                           -counts[n], n))
+    return ranked[:limit]
+
+
 def folder_of(key):
     """``"102/sub/x.pdf"`` -> ``"102"``; a file in the root -> ``None``."""
     return key.split("/", 1)[0] if "/" in key else None
@@ -155,19 +212,62 @@ class DocumentService:
             allowed = [k for k in allowed if k in set(files)]
             if not allowed:
                 raise FolderError("None of the chosen files are in this folder.")
-        # Follow-up questions search with the previous question's words too.
-        query = question
-        previous = [t["content"] for t in history if t["role"] == "user"]
         c = self.config
+        # An Arabic question is searched with its English reading (the
+        # embedding model reads English) and answered in Arabic.
+        english, notes = self.to_english(question, folder_id)
+        from src.arabic import has_arabic
+
+        in_arabic = bool(c.get("arabic_input", True)) and has_arabic(question)
+        # Follow-up questions search with the previous question's words too.
+        query = english or question
+        previous = [t["content"] for t in history if t["role"] == "user"]
         if previous and c["history_exchanges"] and len(question.split()) < c["followup_words"]:
-            query = f"{previous[-1]} {question}"
+            query = f"{self.to_english(previous[-1], folder_id)[0] or previous[-1]} {query}"
         hits, best = self.retriever.search(
             query, c["top_k"], c["min_score"], allowed, c["candidates"],
             c["keyword_search"], c["fusion_k"])
         # Defence in depth: nothing from another folder reaches the model.
         hits = [h for h in hits if h["file_key"] in set(allowed)]
+        answer_arabic = in_arabic and bool(c.get("arabic_answers", True))
         result = answer(question, hits, self.chat, history, c["system_prompt"],
-                        c["not_found_text"], c["history_exchanges"])
+                        c["not_found_text"], c["history_exchanges"],
+                        arabic=answer_arabic, english=english)
         result["best_score"] = round(best, 3)
         result["retrieved"] = len(hits)
+        result["english"] = english
+        result["notes"] = notes
+        result["arabic"] = answer_arabic
         return result
+
+    def names(self, folder_id, limit=60):
+        """The most frequent names in a folder's indexed documents (for the
+        speech hint and the Arabic translation). [] for an unknown folder."""
+
+        try:
+            allowed = set(self.folder_keys(folder_id))
+        except FolderError:
+            return []
+        texts = [c.get("text", "") for c in self.store.chunks
+                 if c.get("file_key") in allowed]
+        return document_names(texts, limit)
+
+    def to_english(self, question, folder_id=None):
+        """``(english, notes)`` for an Arabic question; ``(None, [])`` when it
+        is not Arabic, Arabic input is off, or the translation failed (the
+        Arabic words are then searched as they are). The folder's names are
+        given to the translation, so a name said in Arabic comes out as it is
+        written in the documents."""
+
+        from src import arabic
+
+        if not self.config.get("arabic_input", True) or not arabic.has_arabic(question):
+            return None, []
+        try:
+            return arabic.to_english(
+                question, lambda _model, messages: self.chat(messages),
+                self.config["answer_model"], "documents",
+                names=self.names(folder_id) if folder_id else ())
+        except Exception as exc:  # ArabicError, AnswerError
+            print(f"[DOCS] Arabic translation failed: {type(exc).__name__}", flush=True)
+            return None, []

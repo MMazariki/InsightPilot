@@ -340,7 +340,11 @@ class Transcriber:
         arabic = float(probabilities.get("ar", 0.0))
         return "ar" if arabic > english else "en"
 
-    def transcribe(self, samples):
+    def transcribe(self, samples, hints=()):
+        """``hints``: names to add to the vocabulary hint for this clip (the
+        Documents page passes the folder's names), within the hint length
+        for the model."""
+
         with self._lock:
             engine = self._load()
             language = self.language
@@ -348,6 +352,10 @@ class Transcriber:
                 language = self.detect_language(engine, samples)
             self.last_language = language
             prompt = self.arabic_prompt if language == "ar" else self.prompt
+            if hints:
+                separator = "، " if language == "ar" else ", "
+                prompt = shorten(prompt.rstrip(".") + ": " + separator.join(hints),
+                                 prompt_limit(self.name))
             # One short question: one segment, and no text carried over
             # from the previous clip.
             params = {"language": language, "initial_prompt": prompt,
@@ -362,8 +370,9 @@ class Transcriber:
         return clean_transcript(" ".join(s.text for s in segments))
 
 
-def transcribe_wav(data, transcriber):
-    """WAV bytes -> question text. Raises ``VoiceError`` with a user message."""
+def transcribe_wav(data, transcriber, hints=()):
+    """WAV bytes -> question text. Raises ``VoiceError`` with a user message.
+    ``hints``: extra names for the vocabulary hint (see ``Transcriber``)."""
 
     try:
         samples = decode_wav(data)
@@ -376,7 +385,7 @@ def transcribe_wav(data, transcriber):
     except VoiceError:
         print(f"[VOICE] clip {seconds:.1f}s was silent", flush=True)
         raise
-    text = transcriber.transcribe(samples)
+    text = transcriber.transcribe(samples, hints) if hints else transcriber.transcribe(samples)
     # Levels and length only; what was said is never logged.
     print(f"[VOICE] clip {seconds:.1f}s peak={peak:.3f} -> "
           f"{len(text)} characters, language "

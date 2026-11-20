@@ -411,3 +411,160 @@ def test_documents_settings_round_trip_and_prompt_check():
         0.4, 50, False, ["One?", "Two?"], 1.3)
     _, errors = app_settings.validate({"documents": {"system_prompt": "No placeholder"}})
     assert any("{not_found}" in e for e in errors)
+
+
+# ---- Arabic questions ---------------------------------------------------
+
+def _arabic_service(tmp_path, arabic_answers=True, translation="How long is the warranty?"):
+    from src import arabic
+
+    arabic._cache.clear()
+    docs = tmp_path / "docs"
+    _write(docs, "102/policy.pdf", POLICY)
+    config = dict(app_settings.DEFAULTS["documents"], folder=str(docs), min_score=0.0,
+                  arabic_answers=arabic_answers)
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        if messages[0]["content"].startswith(arabic.DOCUMENT_INSTRUCTIONS):
+            return '{"english": "%s"}' % translation
+        return "الضمان على الإلكترونيات سنتان [1]."
+
+    service = DocumentService(config, index_dir=tmp_path / "index",
+                              embedder=FakeEmbedder(), chat=chat)
+    service.index()
+    return service, seen
+
+
+def test_arabic_question_is_searched_in_english_and_answered_in_arabic(tmp_path):
+    service, seen = _arabic_service(tmp_path)
+    result = service.ask("كم مدة الضمان؟", folder_id="102")
+    # Translated with the documents prompt (no sales glossary), searched in
+    # English: the warranty page is found.
+    assert seen[0][0]["content"].startswith("You translate a question about a set of documents")
+    assert result["english"] == "How long is the warranty?"
+    assert result["found"] and result["sources"][0]["page_start"] == 2
+    system, user = seen[-1][0]["content"], seen[-1][-1]["content"]
+    assert "Write the whole answer in clear Modern Standard Arabic" in system
+    assert "Answer in English" not in system
+    assert "كم مدة الضمان؟\n(In English: How long is the warranty?)" in user
+    assert result["arabic"] is True
+
+
+def test_arabic_answers_can_be_switched_off(tmp_path):
+    service, seen = _arabic_service(tmp_path, arabic_answers=False)
+    result = service.ask("كم مدة الضمان؟", folder_id="102")
+    assert result["english"] == "How long is the warranty?"
+    assert "Modern Standard Arabic" not in seen[-1][0]["content"]
+    assert result["arabic"] is False
+
+
+def test_a_failed_translation_searches_the_arabic_words(tmp_path):
+    # The reply keeps Arabic words twice: rejected, the question is searched
+    # as written and still answered in Arabic.
+    service, seen = _arabic_service(tmp_path, translation="الضمان")
+    result = service.ask("كم مدة الضمان؟", folder_id="102")
+    assert result["english"] is None and result["arabic"] is True
+
+
+def test_english_questions_are_unchanged(tmp_path):
+    service, seen = _arabic_service(tmp_path)
+    result = service.ask("How long is the warranty?", folder_id="102")
+    assert result["english"] is None and result["arabic"] is False
+    assert len(seen) == 1 and "Answer in English" in seen[0][0]["content"]
+
+
+def test_documents_translation_skips_the_sales_glossary():
+    from src import arabic
+
+    arabic._cache.clear()
+    sent = []
+
+    def chat(model, messages):
+        sent.append(messages[-1]["content"])
+        return '{"english": "Which branches have a target?"}'
+
+    arabic.to_english("أي الفروع لديها هدف؟", chat, "m", "documents")
+    assert sent == ["اي الفروع لديها هدف?"]          # no "stores", "target"
+    arabic.to_english("أي الفروع لديها هدف؟", chat, "m", "sales")
+    assert "stores" in sent[-1]
+
+
+def test_read_aloud_speaks_arabic_answers_with_an_arabic_voice():
+    from src import read_aloud
+
+    assert read_aloud.language("الضمان سنتان [1]. Net Sales") == "ar"
+    assert read_aloud.language("The warranty is 2 years [1].") == "en"
+    assert read_aloud.sentences("ما مدة الضمان؟ سنتان.") == ["ما مدة الضمان؟", "سنتان."]
+
+
+def test_an_arabic_answer_with_another_script_is_asked_again():
+    hits = [{"file": "a.pdf", "file_key": "102/a.pdf", "page_start": 1, "page_end": 1,
+             "text": "The Lost City Hotel is luxurious."}]
+    replies = ["فندق роскошный [1].", "فندق فاخر [1]."]
+    calls = []
+
+    def chat(messages):
+        calls.append(messages)
+        return replies.pop(0)
+
+    result = rag_answer.answer("ما هو الفندق؟", hits, chat, arabic=True,
+                               english="What is the hotel?")
+    assert result["text"] == "فندق فاخر [1]." and len(calls) == 2
+    assert "Arabic only" in calls[1][-1]["content"]
+    # English answers are never re-asked.
+    calls.clear()
+    rag_answer.answer("Which hotel?", hits, lambda m: calls.append(m) or "Отель [1].")
+    assert len(calls) == 1
+
+
+def test_document_names_end_at_a_head_noun_and_skip_doubles():
+    from src.rag.service import document_names
+
+    texts = ["The Lombard Hotel Friendly and close. The Lombard Hotel is near "
+             "San Francisco Bay. Dubai Dubai. Visit Golden Gate Bridge Daily."]
+    names = document_names(texts)
+    assert names[:3] == ["The Lombard Hotel", "Golden Gate Bridge", "San Francisco Bay"]
+    assert "Lombard" in names and "Dubai Dubai" not in names
+    assert "The Lombard Hotel Friendly" not in names
+
+
+def test_folder_names_reach_the_arabic_translation(tmp_path):
+    from src import arabic
+
+    arabic._cache.clear()
+    docs = tmp_path / "docs"
+    _write(docs, "103/sf.pdf", [["The Lombard Hotel is a friendly hotel near the "
+                                 "Golden Gate Bridge. The Lombard Hotel has free parking."]])
+    config = dict(app_settings.DEFAULTS["documents"], folder=str(docs), min_score=0.0)
+    systems = []
+
+    def chat(messages):
+        if "translate a question about a set of documents" in messages[0]["content"]:
+            systems.append(messages[0]["content"])
+            return '{"english": "Where is the Lombard Hotel?"}'
+        return "قريب من الجسر [1]."
+
+    service = DocumentService(config, index_dir=tmp_path / "index",
+                              embedder=FakeEmbedder(), chat=chat)
+    service.index()
+    assert "The Lombard Hotel" in service.names("103")
+    assert service.names("999") == []
+    result = service.ask("أينا فندو لوم بورد", folder_id="103")
+    assert result["english"] == "Where is the Lombard Hotel?"
+    assert "The Lombard Hotel" in systems[0] and "لوم بورد" in systems[0]
+
+
+def test_spoken_names_join_the_hint_within_its_length():
+    from src import voice
+    from tests.test_voice import FakeEngine, make_wav
+
+    engine = FakeEngine([" Where is the Lombard Hotel?"])
+    transcriber = voice.Transcriber(name="medium-q5_0", prompt="Questions.",
+                                    engine=engine, language="en")
+    voice.transcribe_wav(make_wav(1.0), transcriber,
+                         hints=["The Lombard Hotel"] + [f"Name {i}" for i in range(80)])
+    prompt = engine.calls[0][1]["initial_prompt"]
+    assert prompt.startswith("Questions: The Lombard Hotel, Name 0")
+    assert len(prompt) <= voice.LARGE_MODEL_PROMPT_CHARS

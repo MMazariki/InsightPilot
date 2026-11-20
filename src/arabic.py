@@ -399,6 +399,25 @@ Sales, Riyadh, Delivery, Q1, Ramadan 2025): keep them exactly, same spelling.
 - Do not add measures, filters or periods that the question does not ask for.
 """
 
+# For questions about the PDFs on the Documents page: no sales vocabulary,
+# so a question about a contract or a policy is not bent towards sales.
+DOCUMENT_INSTRUCTIONS = """\
+You translate a question about a set of documents (reports, policies, \
+contracts, manuals) from Arabic (Modern Standard or Saudi/Gulf dialect, \
+possibly mixed with English) into plain English, for searching those \
+documents.
+
+Rules:
+- Reply with JSON only, exactly {"english": "<the English question>"}: no \
+notes, no answer to the question.
+- Keep every number, date and name exactly as written; keep words already \
+in English exactly.
+- Translate the meaning, not word by word ("وش" / "ايش" = what, "كم" = how \
+much / how many, "ابي" = I want, "عطني" = give me, "اللي" = that / which).
+- Do not add anything the question does not ask.
+"""
+INSTRUCTIONS_BY_DOMAIN = {"sales": INSTRUCTIONS, "documents": DOCUMENT_INSTRUCTIONS}
+
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LABEL = re.compile(r"^(?:english|translation|question)\s*:\s*", re.I)
@@ -458,13 +477,13 @@ def problems(source, english, terms):
     return found
 
 
-def translate(text, chat, model, terms=()):
+def translate(text, chat, model, terms=(), instructions=INSTRUCTIONS):
     """English for the (normalized, partly substituted) ``text``.
 
     Retries once, naming what was wrong; raises ``ArabicError`` if the second
     reply is still unusable."""
 
-    messages = [{"role": "system", "content": INSTRUCTIONS},
+    messages = [{"role": "system", "content": instructions},
                 {"role": "user", "content": text}]
     english = _clean(chat(model, messages))
     wrong = problems(text, english, terms)
@@ -483,11 +502,24 @@ def translate(text, chat, model, terms=()):
 
 
 CACHE_SIZE = 64
-_cache = {}          # (normalized question, model) -> (english, notes)
+_cache = {}     # (normalized question, model, domain) -> (english, notes)
 
 
-def to_english(question, chat, model):
+NAMES_RULE = """
+Names that appear in the documents: {names}.
+When a word in the question sounds like one of these names (written in \
+Arabic letters, or misheard by speech recognition, for example "لوم بورد" \
+for "Lombard"), write that name exactly as listed.
+"""
+
+
+def to_english(question, chat, model, domain="sales", names=()):
     """Return ``(english, notes)`` for an Arabic question.
+
+    ``domain``: "sales" (the Power BI page: the sales glossary puts the
+    model's names in) or "documents" (the Documents page: a general
+    translation, no glossary). ``names``: names from the documents searched,
+    for the translation to recognise when they are said in Arabic.
 
     ``notes`` say how Hijri dates were read. Raises ``ArabicError`` when the
     question cannot be translated reliably. Successful translations are
@@ -496,14 +528,20 @@ def to_english(question, chat, model):
     second model call."""
 
     text = normalize(question)
-    key = (text, model)
+    names = tuple(names or ())
+    key = (text, model, domain, names)
     if key in _cache:
         english, notes = _cache[key]
         return english, list(notes)
     text, notes = hijri_to_gregorian_text(text)
-    text, terms = apply_glossary(text)
+    terms = []
+    if domain == "sales":
+        text, terms = apply_glossary(text)
     if has_arabic(text):
-        english = translate(text, chat, model, terms)
+        instructions = INSTRUCTIONS_BY_DOMAIN.get(domain, INSTRUCTIONS)
+        if names:
+            instructions += NAMES_RULE.format(names=", ".join(names))
+        english = translate(text, chat, model, terms, instructions)
     else:
         # Everything was a known term (or the Arabic was only digits and
         # punctuation): no model call needed.

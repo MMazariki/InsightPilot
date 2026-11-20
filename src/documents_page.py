@@ -51,10 +51,35 @@ def _pages(source):
     return f"pp. {source['page_start']}-{source['page_end']}"
 
 
+ARABIC_NOT_FOUND = "لا تتضمن المستندات إجابة عن هذا السؤال."
+
+
+def _reading_note(message):
+    """How an Arabic question was read (its English search wording and any
+    Hijri dates), in Arabic when the answer is in Arabic. "" otherwise."""
+
+    from src import arabic
+
+    english = message.get("english")
+    if not english:
+        return ""
+    notes = list(message.get("notes") or [])
+    if message.get("arabic"):
+        items = [f'السؤال على أنه "{english}"'] + [arabic._note(n) or n for n in notes]
+        return "_فُهم " + "؛ ".join(items) + "._"
+    return "_Read the Arabic question as " + "; ".join([f'"{english}"', *notes]) + "._"
+
+
 def _render_answer(message, folder, show_excerpts, index, read_aloud=True,
                    show_downloads=True, read_aloud_rate=1.0):
+    note = _reading_note(message)
+    if note:
+        st.markdown(note)
     if not message.get("found", True):
-        st.info(message["content"], icon=":material/search_off:")
+        text = message["content"]
+        if message.get("arabic") and message.get("english") is not None:
+            text = f"{ARABIC_NOT_FOUND}  \n{text}"
+        st.info(text, icon=":material/search_off:")
         return
     st.markdown(message["content"])
     if read_aloud and not message["content"].startswith("**Error:**"):
@@ -99,17 +124,21 @@ def _render_answer(message, folder, show_excerpts, index, read_aloud=True,
 # Voice -> auto-send is on).
 
 DOC_VOICE_PROMPT = "Questions about the documents in this folder."
+DOC_VOICE_PROMPT_AR = "أسئلة عن المستندات في هذا المجلد."
 
 
-@st.cache_resource(show_spinner=False)
-def _transcriber():
+@st.cache_resource(show_spinner=False, max_entries=1)
+def _transcriber(model, language):
     from src import voice
 
-    # A neutral prompt: the Power BI page's prompt is sales vocabulary.
-    return voice.Transcriber(prompt=DOC_VOICE_PROMPT)
+    # Neutral hints in both languages: the Power BI page's are sales
+    # vocabulary. Keyed by the saved model and language, so a change in
+    # Admin -> Voice applies to the next spoken question.
+    return voice.Transcriber(name=model, language=language, prompt=DOC_VOICE_PROMPT,
+                             arabic_prompt=DOC_VOICE_PROMPT_AR)
 
 
-def _question_input(folder_id, folder_ready, history):
+def _question_input(folder_id, folder_ready, history, service=None):
     """The question box (with a microphone when speech-to-text is installed).
     Returns the question to answer now, or ``None``."""
 
@@ -153,7 +182,10 @@ def _question_input(folder_id, folder_ready, history):
     heard = ""
     with history, st.spinner("Transcribing your voice..."):
         try:
-            heard = voice.transcribe_wav(audio, _transcriber())
+            # The folder's names steer the spelling ("The Lombard Hotel").
+            heard = voice.transcribe_wav(
+                audio, _transcriber(voice.model_name(), voice.language_setting()),
+                hints=service.names(folder_id) if service is not None else ())
         except voice.VoiceError as exc:
             st.session_state.doc_voice_notice = {"kind": "error", "text": str(exc)}
     combined = " ".join(part for part in (typed, heard) if part)
@@ -163,6 +195,27 @@ def _question_input(folder_id, folder_ready, history):
         st.session_state.doc_voice_notice = {
             "kind": "info", "text": "Check the question in the box, then press Enter "
                                     "to send it."}
+        if service is not None:
+            # A spoken Arabic question: the English it will be searched with
+            # (cached, so sending it does not translate it again).
+            from src import arabic
+
+            if arabic.has_arabic(combined) and service.config.get("arabic_input", True):
+                with history, st.spinner("Reading the Arabic question..."):
+                    english, notes = service.to_english(combined, folder_id)
+                if english:
+                    extra = ("  \n" + "; ".join(notes) + ".") if notes else ""
+                    st.session_state.doc_voice_notice = {
+                        "kind": "info",
+                        "text": f"Will be searched as: **{english}**{extra}  \n"
+                                "Check the question in the box, then press Enter "
+                                "to send it."}
+                else:
+                    st.session_state.doc_voice_notice = {
+                        "kind": "info",
+                        "text": "The Arabic question could not be translated for the "
+                                "search; it will be searched as written. Check it in "
+                                "the box, then press Enter to send it."}
     st.session_state.doc_voice_draft = combined or None
     st.rerun()
 
@@ -196,7 +249,10 @@ def render(settings, user):
     from src.security import users as auth_users
     from src.settings import DEFAULTS
 
-    config = {**DEFAULTS["documents"], **settings["documents"]}
+    config = {**DEFAULTS["documents"], **settings["documents"],
+              # The Arabic switches in Admin -> Answer checks apply here too.
+              "arabic_input": settings["pipeline"].get("arabic_input", True),
+              "arabic_answers": settings["pipeline"].get("arabic_answers", True)}
     service = _service(config)
     folder = service.folder
     folder.mkdir(parents=True, exist_ok=True)
@@ -393,7 +449,7 @@ def render(settings, user):
                                        f"{folder_id}-{index}", config["read_aloud"],
                                        config["show_downloads"], config["read_aloud_rate"])
 
-        question = _question_input(folder_id, folder_ready, history)
+        question = _question_input(folder_id, folder_ready, history, service)
         queued = st.session_state.pop("doc_queued", None)
         if queued and not question:
             question = queued
@@ -414,7 +470,10 @@ def render(settings, user):
                             message = {"role": "assistant", "content": result["text"],
                                        "sources": result["sources"],
                                        "found": result["found"],
-                                       "cited": result["cited"]}
+                                       "cited": result["cited"],
+                                       "english": result.get("english"),
+                                       "notes": result.get("notes") or [],
+                                       "arabic": result.get("arabic", False)}
                         except FolderError as exc:
                             message = {"role": "assistant", "content": str(exc),
                                        "found": False}
