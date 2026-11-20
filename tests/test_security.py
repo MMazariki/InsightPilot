@@ -322,7 +322,8 @@ def test_admin_page_follows_the_permission(make_app):
     assert not app.exception
     assert app.session_state.view == "chat"
     keys = {b.key for b in app.button}
-    assert not keys & {"open_admin", "open_access", "open_evaluation", "open_documents"}
+    assert not keys & {"open_admin", "open_access", "open_evaluation", "nav_documents"}
+    assert "nav_chat" in keys
     # Given the parameter, the same user gets the Admin page.
     data = users.load()
     users.update_user(data, "ana", "tester", permissions=["power_bi", "admin_settings"])
@@ -341,7 +342,10 @@ def test_documents_user_sees_only_assigned_folders(make_app):
     assert app.session_state.view == "documents"      # no Power BI permission
     box = app.selectbox(key="doc_folder_input")
     assert list(box.options) == ["102", "103"]
-    assert not [b for b in app.button if b.key == "doc_back"]
+    # Only the page they may open: no Power BI tab, no admin icons.
+    keys = {b.key for b in app.button}
+    assert "nav_documents" in keys and "nav_chat" not in keys
+    assert not keys & {"open_admin", "open_access", "open_evaluation", "open_alerts"}
     # Indexing works on every folder: only for the Admin page permission.
     assert not {b.key for b in app.button} & {"doc_index", "doc_rebuild"}
 
@@ -543,3 +547,33 @@ def test_email_this_to_me_goes_to_the_users_own_address(tmp_path):
     assert action_card.current_sender("sara") == {"name": "Sara Ali",
                                                   "email": "sara@company.com"}
     assert action_card.current_sender("") is None
+
+
+def test_both_main_pages_and_admin_icons_are_on_every_page(make_app):
+    app = make_app()                     # the test user has every permission
+    app.run()
+    assert not app.exception and app.session_state.view == "chat"
+    for view in ("chat", "documents", "admin", "access", "alerts", "evaluation"):
+        keys = {b.key for b in app.button}
+        assert {"nav_chat", "nav_documents", "open_admin", "open_access",
+                "open_alerts", "open_evaluation"} <= keys, view
+        active = [b.key for b in app.button
+                  if b.key in ("nav_chat", "nav_documents") and b.proto.type == "primary"]
+        assert active == ([f"nav_{view}"] if view in ("chat", "documents") else [])
+        target = {"chat": "nav_documents", "documents": "open_admin",
+                  "admin": "open_access", "access": "open_alerts",
+                  "alerts": "open_evaluation", "evaluation": "nav_chat"}[view]
+        app.button(key=target).click().run()
+        assert not app.exception
+    assert app.session_state.view == "chat"
+
+
+def test_documents_tab_keeps_the_page_in_the_address(make_app):
+    app = make_app()
+    app.run()
+    app.button(key="nav_documents").click().run()
+    assert app.session_state.view == "documents"
+    assert app.query_params.get("view") == ["documents"] or \
+        app.query_params.get("view") == "documents"
+    app.button(key="nav_chat").click().run()
+    assert app.session_state.view == "chat" and not app.query_params.get("view")

@@ -237,7 +237,7 @@ def app(tmp_path, monkeypatch):
     return sign_in(AppTest.from_file(str(main), default_timeout=30))
 
 
-def test_gear_button_opens_admin_and_back_returns(app):
+def test_gear_button_opens_admin_and_the_tab_returns(app):
     app.run()
     assert not app.exception
     assert app.session_state.view == "chat"
@@ -247,7 +247,7 @@ def test_gear_button_opens_admin_and_back_returns(app):
     assert [tab.label for tab in app.tabs] == [
         "Models", "Answer checks", "Power BI", "Interface", "Voice", "Documents", "Actions", "About"]
     assert app.button(key="adm_save").disabled  # nothing changed yet
-    app.button(key="adm_back").click().run()
+    app.button(key="nav_chat").click().run()
     assert app.session_state.view == "chat"
 
 
@@ -270,7 +270,7 @@ def test_saving_a_change_persists_and_applies_to_the_chat(app):
     assert saved["interface"]["starter_questions"] == ["Only question?"]
     assert any("Settings saved" in s.value for s in app.success)
 
-    app.button(key="adm_back").click().run()
+    app.button(key="nav_chat").click().run()
     assert not app.exception
     labels = [b.label for b in app.button]
     assert "Only question?" in labels

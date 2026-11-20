@@ -245,7 +245,6 @@ def render(settings, user):
     """``user``: the signed-in user (``src.security``); only the folders
     assigned to them can be chosen and searched."""
 
-    from src.security import login as auth
     from src.security import users as auth_users
     from src.settings import DEFAULTS
 
@@ -272,8 +271,8 @@ def render(settings, user):
         st.session_state.doc_folder_input = None
 
     # ------------------------------------------------------------ header
-    title, folder_box, new_chat, back = st.columns(
-        [3.2, 1.3, 1, 1.3], vertical_alignment="bottom")
+    # Switching pages and the account menu are in the navigation bar.
+    title, folder_box, new_chat = st.columns([4.5, 1.3, 1], vertical_alignment="bottom")
     with title:
         st.html('<div class="ip-card-title" style="font-size:1.25rem">Ask your '
                 'documents</div><div class="ip-card-sub">Each folder is separate: '
@@ -306,15 +305,6 @@ def render(settings, user):
                      disabled=not messages, width="stretch"):
             histories[folder_id or ""] = []
             st.rerun()
-    with back:
-        if auth_users.can(user, "power_bi"):
-            if st.button("Back to Power BI", key="doc_back", icon=":material/arrow_back:",
-                         width="stretch"):
-                st.session_state.view = "chat"
-                st.query_params.clear()
-                st.rerun()
-        else:
-            auth.account_menu(user, "acct_docs")
 
     installed = _installed_models(config["ollama_url"])
     missing = [] if installed is None else [

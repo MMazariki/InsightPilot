@@ -248,18 +248,11 @@ def _job_status():
 
 
 def render():
-    title, back = st.columns([5, 1.3], vertical_alignment="center")
-    with title:
-        st.html('<div class="ip-card-title" style="font-size:1.25rem">Evaluation '
-                'dashboard</div><div class="ip-card-sub">How often the assistants '
-                'answer correctly, measured on fixed question sets against the live '
-                'data. Methods and caveats: docs/EVALUATION.md.</div>')
-    with back:
-        if st.button("Back to Power BI", key="eval_back", icon=":material/arrow_back:",
-                     width="stretch"):
-            st.session_state.view = "chat"
-            st.query_params.clear()
-            st.rerun()
+    # Leaving the page is done from the navigation bar above it.
+    st.html('<div class="ip-card-title" style="font-size:1.25rem">Evaluation '
+            'dashboard</div><div class="ip-card-sub">How often the assistants '
+            'answer correctly, measured on fixed question sets against the live '
+            'data. Methods and caveats: docs/EVALUATION.md.</div>')
 
     _job_status()
     job = er.running_job()

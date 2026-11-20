@@ -417,17 +417,10 @@ def _log_tab():
 # ----------------------------------------------------------------- page
 
 def render(settings, me):
-    title, back = st.columns([5, 1.3], vertical_alignment="bottom")
-    with title:
-        st.html('<div class="ip-card-title" style="font-size:1.25rem">Users and '
-                'folder access</div><div class="ip-card-sub">Who can sign in, what '
-                'each person may open, and which document folders they see.</div>')
-    with back:
-        if st.button("Back", key="acc_back", icon=":material/arrow_back:",
-                     width="stretch"):
-            st.session_state.view = "chat"
-            st.query_params.clear()
-            st.rerun()
+    # Leaving the page is done from the navigation bar above it.
+    st.html('<div class="ip-card-title" style="font-size:1.25rem">Users and '
+            'folder access</div><div class="ip-card-sub">Who can sign in, what '
+            'each person may open, and which document folders they see.</div>')
 
     notice = st.session_state.pop("access_notice", None)
     if notice:

@@ -432,18 +432,12 @@ def render(agent_mode_in_use, voice_installed):
     saved = app_settings.load()
     secrets = app_settings.load_secrets()
 
-    top_left, top_right = st.columns([4, 1], vertical_alignment="center")
-    with top_left:
-        st.html(
-            '<div class="ip-card-title" style="font-size:1.25rem">Admin settings</div>'
-            '<div class="ip-card-sub">Models, answer checks, Power BI and the '
-            "interface. Changes apply to the next question after you save.</div>"
-        )
-    with top_right:
-        if st.button("Back to InsightPilot", key=_key("back"),
-                     icon=":material/arrow_back:", width="stretch"):
-            st.session_state.view = "chat"
-            st.rerun()
+    # Leaving the page is done from the navigation bar above it.
+    st.html(
+        '<div class="ip-card-title" style="font-size:1.25rem">Admin settings</div>'
+        '<div class="ip-card-sub">Models, answer checks, Power BI and the '
+        "interface. Changes apply to the next question after you save.</div>"
+    )
 
     notice = st.session_state.pop("admin_notice", None)
     if notice:

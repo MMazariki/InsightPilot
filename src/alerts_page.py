@@ -176,17 +176,10 @@ def render(me, now=None):
     secrets = app_settings.load_secrets()
     self_address = self_address_for(settings, username=me)
 
-    title, back = st.columns([5, 1.3], vertical_alignment="bottom")
-    with title:
-        st.html('<div class="ip-card-title" style="font-size:1.25rem">Alerts</div>'
-                '<div class="ip-card-sub">A data question checked every day at a set '
-                'time; an email goes out when the answer meets the condition.</div>')
-    with back:
-        if st.button("Back", key="alerts_back", icon=":material/arrow_back:",
-                     width="stretch"):
-            st.session_state.view = "chat"
-            st.query_params.clear()
-            st.rerun()
+    # Leaving the page is done from the navigation bar above it.
+    st.html('<div class="ip-card-title" style="font-size:1.25rem">Alerts</div>'
+            '<div class="ip-card-sub">A data question checked every day at a set '
+            'time; an email goes out when the answer meets the condition.</div>')
 
     notice = st.session_state.pop("alerts_notice", None)
     if notice:

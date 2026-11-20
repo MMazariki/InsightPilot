@@ -204,13 +204,35 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
 }
 .st-key-starters button p { font-size: .9rem; }
 
-/* Buttons and input */
-.st-key-open_admin button, .st-key-open_evaluation button {
+/* Navigation bar: the two main pages as tabs, the admin pages as icons */
+.st-key-ip_nav {
+    background: #fff; border: 1px solid var(--ip-line); border-radius: 14px;
+    padding: 6px 10px; margin: -4px 0 4px 0;
+}
+.st-key-nav_chat button, .st-key-nav_documents button {
+    border-radius: 10px; font-weight: 600; min-height: 40px;
+}
+.st-key-nav_chat button[kind="secondary"], .st-key-nav_documents button[kind="secondary"] {
+    border: 1px solid transparent; background: transparent; color: #475467;
+}
+.st-key-nav_chat button[kind="secondary"]:hover,
+.st-key-nav_documents button[kind="secondary"]:hover {
+    background: #F1F5FF; color: var(--ip-blue);
+}
+.st-key-open_admin button, .st-key-open_evaluation button,
+.st-key-open_alerts button, .st-key-open_access button {
     border-radius: 10px; border: 1px solid var(--ip-line);
     color: #475467; background: #fff; padding-left: 0; padding-right: 0;
 }
-.st-key-open_admin button:hover, .st-key-open_evaluation button:hover {
-    border-color: var(--ip-blue); color: var(--ip-blue); }
+.st-key-open_admin button[kind="primary"], .st-key-open_evaluation button[kind="primary"],
+.st-key-open_alerts button[kind="primary"], .st-key-open_access button[kind="primary"] {
+    background: var(--ip-blue); border-color: var(--ip-blue); color: #fff;
+}
+.st-key-open_admin button:hover, .st-key-open_evaluation button:hover,
+.st-key-open_alerts button:hover, .st-key-open_access button:hover {
+    border-color: var(--ip-blue); }
+
+/* Buttons and input */
 .st-key-new_chat button {
     border-radius: 10px; border: 1px solid var(--ip-line);
     color: #344054; font-weight: 500; background: #fff;
@@ -333,24 +355,14 @@ def change_chart_type():
         **with_chart_type(built, label), "requestId": str(uuid.uuid4())}
 
 
-def open_admin():
-    st.session_state.view = "admin"
+def go(view):
+    """Open a page; the address bar keeps it (``?view=...``) so a reload or
+    a bookmark comes back to the same page."""
 
-
-def open_documents():
-    st.session_state.view = "documents"
-
-
-def open_evaluation():
-    st.session_state.view = "evaluation"
-
-
-def open_access():
-    st.session_state.view = "access"
-
-
-def open_alerts():
-    st.session_state.view = "alerts"
+    st.session_state.view = view
+    st.query_params.clear()
+    if view != "chat":
+        st.query_params["view"] = view
 
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -579,6 +591,52 @@ if not allowed(VIEW_PERMISSION[st.session_state.view]):
         st.stop()
     st.session_state.view = usable[0]
 
+
+# =====================================================
+# NAVIGATION (every page)
+# =====================================================
+# The two main pages, Power BI questions and Documents, are equal tabs; the
+# admin pages are icons on the right, on every page. Each shows only with
+# its permission.
+
+MAIN_PAGES = [("chat", "Sales data (Power BI)", ":material/bar_chart:",
+               "Ask questions answered from the Power BI sales model"),
+              ("documents", "Documents", ":material/description:",
+               "Ask questions answered from your PDF documents")]
+ADMIN_PAGES = [("evaluation", "open_evaluation", ":material/monitoring:",
+                "Evaluation dashboard: measured accuracy, insights and reruns"),
+               ("alerts", "open_alerts", ":material/notifications:",
+                "Alerts: daily checks that email when a condition is met"),
+               ("admin", "open_admin", ":material/settings:",
+                "Admin settings: models, checks, Power BI, documents, voice, actions"),
+               ("access", "open_access", ":material/manage_accounts:",
+                "Users and folder access: accounts, permissions, document folders")]
+
+
+def navigation_bar():
+    current = st.session_state.view
+    tabs = [page for page in MAIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
+    icons = [page for page in ADMIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
+    with st.container(key="ip_nav"):
+        widths = [1.7] * len(tabs) + [max(7.2 - 1.7 * len(tabs), 0.5)] \
+            + [0.42] * len(icons) + [1.3]
+        columns = st.columns(widths, vertical_alignment="center")
+        for column, (view, label, icon, tip) in zip(columns, tabs):
+            with column:
+                st.button(label, key=f"nav_{view}", icon=icon, help=tip,
+                          type="primary" if current == view else "secondary",
+                          on_click=go, args=(view,), width="stretch")
+        for column, (view, key, icon, tip) in zip(columns[len(tabs) + 1:], icons):
+            with column:
+                st.button("", key=key, icon=icon, help=tip,
+                          type="primary" if current == view else "secondary",
+                          on_click=go, args=(view,), width="stretch")
+        with columns[-1]:
+            auth.account_menu(CURRENT_USER, "acct_nav")
+
+
+navigation_bar()
+
 if not online and st.session_state.view == "chat":
     st.warning(
         "The local model service (Ollama) is not responding, so questions "
@@ -663,25 +721,14 @@ chat_column, report_column = st.columns(
 
 with chat_column, st.container(border=True, key="chat_card"):
 
-    (title_column, docs_column, action_column, eval_column, alerts_column, admin_column,
-     users_column, account_column) = st.columns(
-        [2.3, 1.1, 1, 0.34, 0.34, 0.34, 0.34, 0.9], vertical_alignment="center")
+    # Page switching, admin pages and the account are in the navigation bar.
+    title_column, action_column = st.columns([4, 1.2], vertical_alignment="center")
     with title_column:
         st.html(
             '<div class="ip-card-title">Ask InsightPilot</div>'
             '<div class="ip-card-sub">Questions about sales, profit, units, '
             "discounts and targets.</div>"
         )
-    with docs_column:
-        if allowed("documents"):
-            st.button(
-                "Documents",
-                key="open_documents",
-                icon=":material/description:",
-                help="Ask questions answered from your PDF documents",
-                on_click=open_documents,
-                width="stretch",
-            )
     with action_column:
         st.button(
             "New chat",
@@ -691,48 +738,6 @@ with chat_column, st.container(border=True, key="chat_card"):
             disabled=not st.session_state.messages,
             width="stretch",
         )
-    with eval_column:
-        if allowed("evaluation"):
-            st.button(
-                "",
-                key="open_evaluation",
-                icon=":material/monitoring:",
-                help="Evaluation dashboard: measured accuracy, insights and reruns",
-                on_click=open_evaluation,
-                width="stretch",
-            )
-    with alerts_column:
-        if allowed("admin_settings"):
-            st.button(
-                "",
-                key="open_alerts",
-                icon=":material/notifications:",
-                help="Alerts: daily checks that email when a condition is met",
-                on_click=open_alerts,
-                width="stretch",
-            )
-    with admin_column:
-        if allowed("admin_settings"):
-            st.button(
-                "",
-                key="open_admin",
-                icon=":material/settings:",
-                help="Admin settings: models, checks, Power BI, interface",
-                on_click=open_admin,
-                width="stretch",
-            )
-    with users_column:
-        if allowed("manage_users"):
-            st.button(
-                "",
-                key="open_access",
-                icon=":material/manage_accounts:",
-                help="Users and folder access: accounts, permissions, document folders",
-                on_click=open_access,
-                width="stretch",
-            )
-    with account_column:
-        auth.account_menu(CURRENT_USER, "acct_chat")
 
     chat_container = st.container(
         height=SETTINGS["interface"]["chat_height"], border=False,
