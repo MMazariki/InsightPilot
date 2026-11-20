@@ -118,7 +118,9 @@ DEFAULTS = {
     },
     "voice": {
         "autosend": False,
-        "model": "base.en",
+        # Multilingual: English and Arabic (src/voice.py).
+        "model": "medium-q5_0",
+        "language": "auto",
     },
     # Documents page (answers from PDFs): docs/RAG_PLAN.md.
     "documents": {
@@ -392,7 +394,12 @@ def validate(raw):
 
     voice = raw.get("voice") if isinstance(raw.get("voice"), dict) else {}
     clean["voice"]["autosend"] = bool(voice.get("autosend", False))
-    clean["voice"]["model"] = _text(voice.get("model", "base.en")) or "base.en"
+    default_voice = DEFAULTS["voice"]
+    clean["voice"]["model"] = (_text(voice.get("model", default_voice["model"]))
+                               or default_voice["model"])
+    language = _text(voice.get("language", default_voice["language"])).lower()
+    clean["voice"]["language"] = (language if language in ("auto", "en", "ar")
+                                  else default_voice["language"])
 
     docs = raw.get("documents") if isinstance(raw.get("documents"), dict) else {}
     base = DEFAULTS["documents"]

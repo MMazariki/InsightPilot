@@ -583,7 +583,7 @@ def render(agent_mode_in_use, voice_installed):
                  "model. Runs on the same Ollama server as the planner.")
         arabic_input = st.checkbox(
             "Accept questions in Arabic",
-            value=p["arabic_input"], key=_key("arabic_input"),
+            value=p.get("arabic_input", True), key=_key("arabic_input"),
             help="An Arabic question (typed or spoken) is translated to "
                  "English before it is read: dataset names (measures, "
                  "cities, channels, months) and Hijri dates are converted "
@@ -681,8 +681,25 @@ def render(agent_mode_in_use, voice_installed):
             help="Off = the heard text is placed in the box for you to check.")
         voice_model = st.text_input(
             "Speech model", value=v["model"], key=_key("voice_model"),
-            help="base.en (141 MB, about 1 second per question) or small.en "
-                 "(488 MB, about 3 seconds). Needs a restart of InsightPilot.")
+            help="English and Arabic: medium-q5_0 (540 MB, about 6 s per "
+                 "question with detection, 3 s with a fixed language), "
+                 "small-q5_1 (190 MB, about 2 s, weaker Arabic) or "
+                 "large-v3-turbo-q5_0 (550 MB, best Arabic, about 35 s on "
+                 "this CPU). English only: base.en (141 MB, about 1 s). "
+                 "Downloaded on first use; loaded on the next spoken question.")
+        language_names = {"auto": "English or Arabic (detected)",
+                          "en": "English", "ar": "Arabic"}
+        voice_language = st.selectbox(
+            "Spoken language", list(language_names),
+            index=list(language_names).index(v.get("language", "auto")),
+            format_func=language_names.get, key=_key("voice_language"),
+            help="Detected picks English or Arabic for each question. Fix "
+                 "it to one language if short questions are misheard. "
+                 "Arabic needs a multilingual model (not one ending in .en).")
+        if voice_language != "en" and ".en" in voice_model:
+            st.warning(f"{voice_model} understands English only; choose "
+                       "medium-q5_0 to speak Arabic.",
+                       icon=":material/translate:")
 
     # ------------------------------------------------------- Documents
     d = saved["documents"]
@@ -906,7 +923,8 @@ def render(agent_mode_in_use, voice_installed):
             "show_query_details": show_details,
             "create_charts": create_charts,
         },
-        "voice": {"autosend": voice_autosend, "model": voice_model},
+        "voice": {"autosend": voice_autosend, "model": voice_model,
+                  "language": voice_language},
         "documents": {
             "folder": doc_folder, "recursive": doc_recursive,
             "ollama_url": doc_url, "embedding_model": doc_embedding,

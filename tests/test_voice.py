@@ -124,12 +124,13 @@ def test_vocabulary_prompt_survives_missing_files(tmp_path):
 
 def test_transcriber_passes_prompt_and_cleans_output():
     engine = FakeEngine([" Show Net Sales", " by region. ", "[BLANK_AUDIO]"])
-    transcriber = voice.Transcriber(prompt="hint", engine=engine)
+    transcriber = voice.Transcriber(name="base.en", prompt="hint", engine=engine)
     assert voice.transcribe_wav(make_wav(1.0), transcriber) == (
         "Show Net Sales by region.")
     samples, params = engine.calls[0]
     assert samples.dtype == np.float32
-    assert params == {"language": "en", "initial_prompt": "hint"}
+    assert params == {"language": "en", "initial_prompt": "hint", "audio_ctx": 114,
+                      "single_segment": True, "no_context": True}
 
 
 def test_transcribe_wav_reports_silence():
@@ -154,7 +155,9 @@ def test_transcriber_wraps_engine_failure():
 def test_settings_from_environment(monkeypatch):
     monkeypatch.delenv("INSIGHTPILOT_VOICE_MODEL", raising=False)
     monkeypatch.delenv("INSIGHTPILOT_VOICE_AUTOSEND", raising=False)
-    assert voice.model_name() == "base.en"
+    monkeypatch.delenv("INSIGHTPILOT_VOICE_LANGUAGE", raising=False)
+    assert voice.model_name() == "medium-q5_0"
+    assert voice.language_setting() == "auto"
     assert voice.autosend_enabled() is False
     monkeypatch.setenv("INSIGHTPILOT_VOICE_MODEL", "small.en")
     monkeypatch.setenv("INSIGHTPILOT_VOICE_AUTOSEND", "1")
@@ -194,3 +197,96 @@ def test_dots_from_the_model_are_reported_as_not_heard():
     transcriber = voice.Transcriber(prompt="", engine=FakeEngine([". . ."]))
     with pytest.raises(voice.VoiceError, match="couldn't hear"):
         voice.transcribe_wav(make_wav(1.0), transcriber)
+
+
+# ---- English and Arabic ----------------------------------------------
+
+class DetectingEngine(FakeEngine):
+    def __init__(self, texts, en, ar, fail=False):
+        super().__init__(texts)
+        self.probabilities = {"en": en, "ar": ar, "fa": 0.9}
+        self.fail = fail
+
+    def auto_detect_language(self, samples):
+        if self.fail:
+            raise RuntimeError("no detection")
+        return ("fa", 0.9), self.probabilities
+
+
+def test_auto_picks_arabic_with_the_arabic_hint():
+    engine = DetectingEngine([" كم صافي المبيعات"], en=0.02, ar=0.05)
+    transcriber = voice.Transcriber(name="large-v3-turbo-q5_0", prompt="hint",
+                                    arabic_prompt="تلميح", engine=engine,
+                                    language="auto")
+    assert voice.transcribe_wav(make_wav(1.0), transcriber) == "كم صافي المبيعات"
+    # Persian scored higher but only English and Arabic are compared.
+    assert engine.calls[0][1]["language"] == "ar"
+    assert engine.calls[0][1]["initial_prompt"] == "تلميح"
+    assert transcriber.last_language == "ar"
+
+
+def test_auto_picks_english_and_falls_back_to_it():
+    engine = DetectingEngine([" Net Sales"], en=0.6, ar=0.1)
+    transcriber = voice.Transcriber(name="large-v3-turbo-q5_0", prompt="hint",
+                                    engine=engine, language="auto")
+    voice.transcribe_wav(make_wav(1.0), transcriber)
+    assert engine.calls[0][1]["language"] == "en"
+    assert engine.calls[0][1]["initial_prompt"] == "hint"
+    engine = DetectingEngine([" Net Sales"], en=0, ar=1, fail=True)
+    transcriber = voice.Transcriber(name="large-v3-turbo-q5_0", prompt="hint",
+                                    engine=engine, language="auto")
+    voice.transcribe_wav(make_wav(1.0), transcriber)
+    assert engine.calls[0][1]["language"] == "en"
+
+
+def test_fixed_language_skips_detection():
+    engine = DetectingEngine([" نص"], en=1, ar=0, fail=True)
+    transcriber = voice.Transcriber(name="large-v3-turbo-q5_0", prompt="hint",
+                                    arabic_prompt="تلميح", engine=engine,
+                                    language="ar")
+    voice.transcribe_wav(make_wav(1.0), transcriber)
+    assert engine.calls[0][1]["language"] == "ar"
+    assert engine.calls[0][1]["initial_prompt"] == "تلميح"
+
+
+def test_english_only_models_always_transcribe_english():
+    assert voice.is_english_only("base.en") and voice.is_english_only("small.en-q5_1")
+    assert not voice.is_english_only("large-v3-turbo-q5_0")
+    engine = DetectingEngine([" Net Sales"], en=0, ar=1)
+    transcriber = voice.Transcriber(name="base.en", prompt="hint", engine=engine,
+                                    language="auto")
+    voice.transcribe_wav(make_wav(1.0), transcriber)
+    assert engine.calls[0][1]["language"] == "en"
+    assert engine.calls[0][1]["initial_prompt"] == "hint"
+
+
+def test_unknown_language_setting_means_auto(monkeypatch):
+    monkeypatch.setenv("INSIGHTPILOT_VOICE_LANGUAGE", "fr")
+    assert voice.language_setting() == "auto"
+    monkeypatch.setenv("INSIGHTPILOT_VOICE_LANGUAGE", "AR")
+    assert voice.language_setting() == "ar"
+
+
+def test_hints_are_short_for_larger_models():
+    assert voice.prompt_limit("base.en") == voice.PROMPT_MAX_CHARS
+    assert voice.prompt_limit("medium-q5_0") == voice.LARGE_MODEL_PROMPT_CHARS
+    transcriber = voice.Transcriber(name="medium-q5_0", engine=FakeEngine([]))
+    assert len(transcriber.prompt) <= voice.LARGE_MODEL_PROMPT_CHARS
+    assert len(transcriber.arabic_prompt) <= voice.LARGE_MODEL_PROMPT_CHARS
+    assert "صافي المبيعات" in transcriber.arabic_prompt
+    assert transcriber.arabic_prompt.endswith(".")
+    assert voice.shorten("a, b, c, d", 6) == "a, b."
+    assert voice.shorten("short", 50) == "short"
+
+
+def test_encoder_window_fits_the_clip_except_for_turbo_models():
+    assert voice.encoder_window("medium-q5_0", 5.5) == 5.5 * 50 + 64
+    assert voice.encoder_window("small-q5_1", 60) == voice.FULL_WINDOW
+    assert voice.encoder_window("large-v3-turbo-q5_0", 5.5) == 0
+    engine = FakeEngine([" Net Sales"])
+    transcriber = voice.Transcriber(name="medium-q5_0", prompt="hint",
+                                    engine=engine, language="en")
+    voice.transcribe_wav(make_wav(2.0), transcriber)
+    assert engine.calls[0][1] == {"language": "en", "initial_prompt": "hint",
+                                  "audio_ctx": 164, "single_segment": True,
+                                  "no_context": True}

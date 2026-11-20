@@ -38,6 +38,9 @@ VOICE_INSTALLED = Path(__file__).with_name("voice.py").exists()
 os.environ["INSIGHTPILOT_VOICE_AUTOSEND"] = (
     "1" if SETTINGS["voice"]["autosend"] else "0")
 os.environ["INSIGHTPILOT_VOICE_MODEL"] = SETTINGS["voice"]["model"]
+# .get: a server that reloaded this file but not src/settings.py has
+# settings without the key until it restarts.
+os.environ["INSIGHTPILOT_VOICE_LANGUAGE"] = SETTINGS["voice"].get("language", "auto")
 
 DETAILS_MARKER = "**Query plan and DAX**"
 FOOTER_MARKER = "_Structured pipeline"
@@ -272,9 +275,12 @@ if "voice_notice" not in st.session_state:
 VOICE_ENABLED = voice.is_available()
 
 
-@st.cache_resource(show_spinner=False)
-def get_transcriber():
-    return voice.Transcriber()
+@st.cache_resource(show_spinner=False, max_entries=1)
+def get_transcriber(model, language):
+    # Keyed by the saved model and language, so a change in Admin → Voice
+    # loads the new model on the next spoken question without a restart
+    # (max_entries=1 frees the previous one).
+    return voice.Transcriber(name=model, language=language)
 
 
 action_card.init_state()
@@ -740,7 +746,8 @@ with chat_column, st.container(border=True, key="chat_card"):
         heard = ""
         with chat_container, st.spinner("Transcribing your voice..."):
             try:
-                heard = voice.transcribe_wav(audio_bytes, get_transcriber())
+                heard = voice.transcribe_wav(audio_bytes, get_transcriber(
+                    voice.model_name(), voice.language_setting()))
             except voice.VoiceError as exc:
                 st.session_state.voice_notice = {
                     "kind": "error", "text": str(exc)}

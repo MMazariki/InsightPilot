@@ -326,7 +326,7 @@ is needed.
 | **Answer checks** | Refuse data-changing requests, the one-time repair turn, the answerability check and its two triggers, what happens when the verifier's reply is unusable, rows shown per answer. |
 | **Power BI** | Dataset, workspace, sign-in account, the report and page shown on the right, timeout. |
 | **Interface** | Starter questions, chat panel height, whether the query plan and DAX are shown, whether a chart of each answer is added to the Power BI report. |
-| **Voice** | Auto-send and speech model (used once voice input is installed). |
+| **Voice** | Auto-send, speech model and spoken language (English, Arabic or detected). |
 | **Documents** | Everything on the Documents page: PDF folder and subfolders; search and answer models and Ollama address; answer temperature, context window, keep-loaded time, timeout, the answer instructions (system prompt) and the not-found reply; passages per answer, candidates, minimum relevance, keyword search, fusion constant; follow-up memory; passage size and overlap, minimum text per page, header/footer detection, embedding batch and timeout, indexing on page open; example questions, passages and PDF buttons under answers, read aloud and its speed. Settings that change the index rebuild it automatically. |
 
 Things to know:
@@ -351,10 +351,21 @@ recording. InsightPilot writes what it heard into the box; check it and
 press Enter. The first time, the browser asks for permission to use the
 microphone.
 
-Speech is turned into text on this computer (whisper.cpp, English). The
-first use downloads a 141 MB model into `models\`. To send spoken
-questions without the review step, switch it on under Admin settings
-(gear button) → Voice.
+Speech is turned into text on this computer (whisper.cpp). Questions can
+be asked in English or Arabic (Modern Standard or Saudi dialect, mixed
+with English names such as "Net Sales"): the language is detected for
+each question, or fixed under Admin settings (gear button) → Voice. The
+default model, `medium-q5_0`, is downloaded into `models\` on first use
+(540 MB) and takes about 6 seconds per question on this computer's CPU
+(3 seconds with the language fixed). The English-only `base.en` (141 MB,
+about 1 second) cannot hear Arabic. To send spoken questions without the review step,
+switch on auto-send in the same place.
+
+Arabic questions, spoken or typed, are translated to English before they
+are answered (`src/arabic.py`): dataset names, Arabic digits and Hijri
+dates ("رمضان ١٤٤٦" → Ramadan 2025) are converted in code, the rest by
+the reading-step model, and the answer shows the English it was read as.
+Switch it off under Admin → Pipeline → "Accept questions in Arabic".
 
 ## One-time setup
 
