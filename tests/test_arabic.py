@@ -9,6 +9,13 @@ from src import arabic as ar
 from src.structured_agent import StructuredPlanningAgent
 
 
+@pytest.fixture(autouse=True)
+def empty_cache():
+    ar._cache.clear()
+    yield
+    ar._cache.clear()
+
+
 def prep(question):
     text = ar.normalize(question)
     text, notes = ar.hijri_to_gregorian_text(text)
@@ -136,6 +143,7 @@ def test_a_lost_number_or_name_is_retried_then_rejected():
     retry = calls[1][-1]["content"]
     assert "the number 5 is missing" in retry and '"Gross Profit"' in retry
 
+    ar._cache.clear()           # the same question again, uncached
     chat, _ = fake_chat("Top stores", "Still top stores")
     with pytest.raises(ar.ArabicError):
         ar.to_english("أعلى ٥ فروع حسب إجمالي الربح يا ريت", chat, "m")
@@ -233,3 +241,26 @@ def test_missing_the_target_is_read_in_code_not_by_the_model():
         == "اي store missed its target the most في 2025?"
     assert prep("الفروع اللي ما وصلت للهدف")[0] == "stores اللي missed its target"
     assert prep("المبيعات تحت الهدف")[0] == "sales below target"
+
+
+def test_translations_are_cached_so_the_preview_is_what_is_answered():
+    ar._cache.clear()
+    chat, calls = fake_chat('{"english": "Top 5 stores by Gross Profit"}')
+    first = ar.to_english("أعلى ٥ فروع حسب إجمالي الربح يا ريت", chat, "m")
+    again = ar.to_english("أعلى  5 فروع حسب إجمالي الربح يا ريت", chat, "m")
+    assert first == again and len(calls) == 1
+    # Failures are not cached; another model is another entry.
+    chat, calls = fake_chat('{"english": "x"}', '{"english": "x"}')
+    with pytest.raises(ar.ArabicError):
+        ar.to_english("أعلى ٧ فروع حسب إجمالي الربح يا ريت", chat, "m")
+    chat, calls = fake_chat('{"english": "Top 7 stores by Gross Profit"}')
+    ar.to_english("أعلى ٧ فروع حسب إجمالي الربح يا ريت", chat, "m")
+    assert len(calls) == 1
+
+
+def test_the_cache_is_bounded():
+    ar._cache.clear()
+    chat, _ = fake_chat()
+    for n in range(ar.CACHE_SIZE + 5):
+        ar.to_english(f"صافي المبيعات {n}", chat, "m")
+    assert len(ar._cache) == ar.CACHE_SIZE

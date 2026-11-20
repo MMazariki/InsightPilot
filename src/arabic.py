@@ -482,20 +482,36 @@ def translate(text, chat, model, terms=()):
     return english
 
 
+CACHE_SIZE = 64
+_cache = {}          # (normalized question, model) -> (english, notes)
+
+
 def to_english(question, chat, model):
     """Return ``(english, notes)`` for an Arabic question.
 
     ``notes`` say how Hijri dates were read. Raises ``ArabicError`` when the
-    question cannot be translated reliably."""
+    question cannot be translated reliably. Successful translations are
+    kept (``CACHE_SIZE`` of them), so the English shown under a spoken
+    question before it is sent is the one that is answered, without a
+    second model call."""
 
     text = normalize(question)
+    key = (text, model)
+    if key in _cache:
+        english, notes = _cache[key]
+        return english, list(notes)
     text, notes = hijri_to_gregorian_text(text)
     text, terms = apply_glossary(text)
-    if not has_arabic(text):
+    if has_arabic(text):
+        english = translate(text, chat, model, terms)
+    else:
         # Everything was a known term (or the Arabic was only digits and
         # punctuation): no model call needed.
-        return text, notes
-    return translate(text, chat, model, terms), notes
+        english = text
+    if len(_cache) >= CACHE_SIZE:
+        _cache.pop(next(iter(_cache)))
+    _cache[key] = (english, tuple(notes))
+    return english, notes
 
 
 UNREADABLE_MESSAGE = (

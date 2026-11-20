@@ -225,6 +225,14 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
 [data-testid="stChatInput"]:focus-within {
     border-color: var(--ip-blue); box-shadow: 0 0 0 3px rgba(34, 81, 209, .14);
 }
+/* Arabic (and any right-to-left) text runs right to left, per paragraph:
+   the question box and chat messages take the direction of their first
+   letter, so English stays left-aligned. */
+[data-testid="stChatInput"] textarea,
+[data-testid="stChatMessage"] p, [data-testid="stChatMessage"] li,
+[data-testid="stAlert"] p {
+    unicode-bidi: plaintext; text-align: start;
+}
 [data-testid="stExpander"] details {
     border-radius: 10px; border-color: var(--ip-line); background: #FAFBFD;
 }
@@ -363,6 +371,39 @@ def current_report_page(report_id, workspace_id):
 @st.cache_data(ttl=600, show_spinner=False)
 def current_query_account(configured):
     return report_pages.query_account(configured or None)
+
+
+def arabic_preview(question):
+    """For a spoken Arabic question: a notice giving the English it will be
+    answered as, or saying it could not be translated. ``None`` when the
+    question is not Arabic or Arabic input is off. The translation is
+    cached (src/arabic.py), so sending the question does not repeat it."""
+
+    from src import arabic
+
+    if (AGENT_MODE != "structured" or not arabic.has_arabic(question)
+            or not SETTINGS["pipeline"].get("arabic_input", True)):
+        return None
+    if st.session_state.agent is None:
+        st.session_state.agent = create_agent()
+    agent = st.session_state.agent
+    with st.spinner("Reading the Arabic question..."):
+        try:
+            english, notes = arabic.to_english(
+                question, agent.chat,
+                agent.options.get("understand_model") or agent.model)
+        except Exception as exc:  # ArabicError, or the model is unreachable
+            print(f"[VOICE] Arabic preview failed: {type(exc).__name__}",
+                  flush=True)
+            return {"kind": "error",
+                    "text": "The Arabic question could not be translated "
+                            "reliably. Rephrase it in the box, or ask in "
+                            "English."}
+    note = ("  \n" + "; ".join(notes) + ".") if notes else ""
+    return {"kind": "info",
+            "text": f"Will be answered as: **{english}**{note}  \n"
+                    "Check the question in the box, then press Enter to "
+                    "send it."}
 
 
 def answer_question(question):
@@ -761,6 +802,9 @@ with chat_column, st.container(border=True, key="chat_card"):
                     "text": "Check the question in the box, then press "
                             "Enter to send it.",
                 }
+                reading = arabic_preview(combined)
+                if reading:
+                    st.session_state.voice_notice = reading
             st.session_state.voice_draft = combined or None
             st.rerun()
 
