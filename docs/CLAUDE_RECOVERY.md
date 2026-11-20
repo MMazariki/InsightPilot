@@ -1,0 +1,195 @@
+# InsightPilot recovery guide for Claude
+
+Written 2026-11-20 at checkpoint tag `snapshot-2026-11-20`. Purpose: after a
+crash or a new session, get back on track from this file alone, without
+re-reading the code or the long history. `CLAUDE.md` (project root) has the
+short rules; this file has the detail. `docs/STATUS.md` is an older
+snapshot (2026-11-17) and is out of date where it differs from this file.
+
+---
+
+## 1. State at the last checkpoint
+
+- Branch `main`, working tree clean except the user's untracked
+  `INSIGHTPILOT_CLAUDE_HANDOFF.md` (never touch it). Nothing pushed.
+- **1138 tests pass** (`pytest -q tests`, ~35 s, all offline with fakes).
+- **App evaluation: 105/105** on the rebuilt dataset (v1 33, v2 31, v3 20,
+  v4 11, v5 10), after re-running cases that failed only on network errors.
+  This is the baseline; runs before 2026-11-20 used the old dataset and are
+  not comparable.
+- App running as the scheduled task `InsightPilot` on
+  `http://localhost:8501` (agent mode `structured`).
+- User confirmed live, 2026-11-20: Arabic typed and spoken questions on
+  both pages, Arabic answers, RTL display, per-user email senders, the new
+  navigation bar.
+
+### Commits since the previous snapshot (newest first)
+
+| Commit | What |
+|---|---|
+| 4a6b810 | One navigation bar: Power BI and Documents as equal tabs, admin icons on every page |
+| 98fdac5 | Documents page in Arabic (voice + typing), folder names help translation |
+| 5cf01e9 | Email address per user; email sent on their behalf |
+| 506c0d2 | Answer Arabic questions in Arabic (in code, no model) |
+| a1be585 | Arabic right to left; English reading shown before sending |
+| a56fd79 | Voice hears Arabic and English (medium-q5_0, language setting) |
+| b496b92 | Accept Arabic questions; named values kept as filters |
+| 0794462 | Plain "profit" = Gross Profit; a measure named in the question wins |
+| a973b22 | Sales and target data rebuilt with realistic variation |
+| 8ce7e59 | Chart type buttons for multi-measure charts |
+| 0c85d62 | "by periods" = by month |
+| 1a6ede6 / 3f8e39c / 3606f02 / c90fdb4 / b329f96 | Understanding-step fixes (wrong values, first rows, declines, compare years, share) |
+
+---
+
+## 2. Architecture (where things are)
+
+### Pages (`src/main.py`, 970 lines)
+- Sign-in first (`src/security/login.py`, users in `config/users.json`).
+- `navigation_bar()` on every page: tabs `nav_chat` ("Sales data (Power
+  BI)") and `nav_documents`; icons `open_evaluation`, `open_alerts`,
+  `open_admin`, `open_access`; account menu `acct_nav`. Each only with its
+  permission (`VIEW_PERMISSION`). `go(view)` sets `st.session_state.view`
+  and `?view=`.
+- Views: `chat` (main page in main.py), `documents`
+  (`src/documents_page.py`), `admin` (`src/admin_page.py`), `access`
+  (`src/access_page.py`), `alerts` (`src/alerts_page.py`), `evaluation`
+  (`src/evaluation_page.py`).
+- Global CSS in main.py: `unicode-bidi: plaintext` on chat input,
+  messages and alerts (Arabic right to left).
+
+### Power BI question pipeline (`src/structured_agent.py`, pipeline v11)
+`ask()` wraps `_ask()`:
+1. **Arabic → English** (`src/arabic.py`, option `arabic_input`):
+   normalize → Hijri → Gregorian → sales glossary → LLM translation
+   (JSON `{"english"}`) with number/name check and one retry; cached
+   (64 entries). Failure → declined, no query.
+2. **Understanding step** (`src/understand.py`, model
+   `qwen2.5:7b-instruct`, option `understand`): LLM reads the question into
+   fields; `_correct()` fixes readings deterministically (growth vs
+   compare, named years/months/quarters, weekend/weekday, share, derived
+   measures AOV/ASP/unit price/basket, "which X", missed target,
+   `_named_value_filters`, holidays, "by periods"); `compose()` writes the
+   planner request; `to_spec()` growth/share/holiday.
+3. **plan()**: request guard + `NOT_RECORDED` screen
+   (`evaluation/request_guard.py`), measure-name check, planner
+   `qwen2.5-coder:7b`, repair turn, answerability gate (LLM verifier).
+4. Plan fixes (`src/interpret.py`), `src/analysis.py` (growth, share,
+   holiday periods), compile to DAX, execute (`src/powerbi_query_service.py`),
+   chart request (`src/visual_builder.py`).
+5. **Arabic answer** (option `arabic_answers`):
+   `arabic.localize_answer()` in code: table headers/known values,
+   app sentences, notes. Plan/DAX/trace stay English.
+
+Speed: ~45 s per answer, mostly the two 7B models swapping on the 6 GB
+GPU (RTX 3050). Not Arabic's cost.
+
+### Documents page (`src/documents_page.py`, `src/rag/`)
+- PDFs in `documents\<folder>\` (102 = a CV, 103 = travel brochures);
+  index in `rag_index/`; only folders assigned to the user.
+- `DocumentService.ask()`: Arabic question → `to_english(..., "documents",
+  names=folder names)` (`DocumentService.names()` = names from the
+  folder's chunks, e.g. "The Lombard Hotel") → search in English
+  (`nomic-embed-text` + BM25) → answer with `qwen2.5:7b-instruct`, in
+  Arabic when asked in Arabic (`rag/answer.py` `ARABIC_RULE`), one retry
+  if Cyrillic/CJK slips in (`FOREIGN_SCRIPT`).
+- Read aloud (`src/read_aloud.py`) picks an Arabic voice for Arabic text.
+
+### Voice (`src/voice.py`)
+- whisper.cpp via `pywhispercpp`, CPU only (i5-9400F, no CUDA build).
+- Default model `medium-q5_0` (in `models/`, gitignored), language
+  `auto` (English vs Arabic only), Admin → Voice. Arabic hint
+  `ARABIC_PROMPT`; Documents passes folder names as `hints`.
+- Speed tricks (measured): `audio_ctx` sized to the clip (not for turbo
+  models: they garble), hint ≤ 200 chars for non-base models (515 chars
+  took 17.5 s), `single_segment` + `no_context`, **no warm-up clip**
+  (warm-up + detection made every transcript repeat twice).
+- Timing: ~7 s per question with detection (first of a session ~16 s),
+  ~3.7 s with a fixed language. `large-v3-turbo` ~35 s: too slow.
+- Transcriber cached by (model, language): Admin changes apply on the
+  next question without restart.
+
+### Actions, alerts, users
+- Email/Teams/tasks/export drafts (`src/actions/`, `src/action_card.py`),
+  approval card, audit `logs/actions.jsonl`.
+- Email via SMTP (shared Gmail account) or Graph. **On behalf of the
+  user** when they have an email (Users page): From "Name via
+  InsightPilot" on the shared account, Reply-To + Cc the user
+  (`executors.sender_of/from_name/copy_to_sender`). "Email this to me" =
+  the user's own address. Alerts send on behalf of `created_by`.
+- Alerts worker `scripts/alerts_worker.py` (started with the server).
+- Users: `src/security/users.py` (scrypt, permissions, folders, `email`).
+
+### Settings
+`config/settings.json` (gitignored, validated by `src/settings.py`):
+`pipeline` (understand, understand_model, arabic_input, arabic_answers,
+...), `voice` (model, language, autosend), `documents`, `actions`, ...
+Secrets in `config/secrets.bin`. Never print secrets.
+
+---
+
+## 3. Data
+
+- CSVs in `L:\Downloads\Saudi_Retail_MVP_PowerBI_Dataset`; the user
+  refreshes the .pbix in Power BI Desktop and publishes. Changes reach the
+  app only after publishing.
+- Rebuilt 2026-11-20 by `scripts/rebuild_sales_data.py` (seed 2026,
+  `--write`; backup `..._backup_before_rebuild_20261120`): 337,046 sales
+  lines, 120,569 orders, 5,592 targets, 2021-01-01 to 2026-11-19; store
+  events (openings, closure, outage, competitor), outliers, yearly target
+  achievement .89/1.10/.87/1.08/.88/1.04.
+- The user granted full control of the data; always back up first and
+  never publish during an evaluation.
+- Evaluation "today" is 2026-11-19.
+
+---
+
+## 4. How to verify (in this order)
+
+1. `git status`, `git log --oneline -12`, `git tag | tail -3`.
+2. Tests: `PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest -q tests`
+   → 1138 passed (more if tests were added after this file).
+3. App: `curl -s http://localhost:8501/_stcore/health` → `ok`; else
+   restart with `scripts\Restart-InsightPilot.ps1` (PowerShell) and check
+   `logs\server.log`.
+4. Live Power BI (needs network): a one-line DAX through
+   `PowerBIQueryService().execute_dax('EVALUATE ROW("n", COUNTROWS(FactSales))')`
+   → 337046.
+5. Full evaluation only when asked or after pipeline changes (sets 1-5,
+   sequentially, ~45-60 min). Expect 105/105; network errors are not
+   failures.
+
+---
+
+## 5. Open items (not started unless the user asks)
+
+1. **Arabic phase 5 (measurement)**: `evaluation/app_cases_ar.json` = the
+   v1-v5 questions in MSA and Saudi dialect with the same reference DAX;
+   ~20 recorded Arabic clips from the user for word error rate.
+2. **Speed**: ~45 s per Power BI answer from model swaps on the GPU
+   (instruct + coder 7B). Options: one model for both steps, smaller
+   understanding model, keep_alive tuning.
+3. Existing users have no email address yet (Users page) → their emails
+   go out as plain "InsightPilot".
+4. `hijridate` (Umm al-Qura calendar) could not be installed (blocked);
+   the tabular calendar is used, ±1 day at month edges. Used automatically
+   if installed.
+5. Windows has no Arabic speech voice installed: Read aloud says so until
+   one is added (Settings → Time & language → Speech).
+6. `docs/STATUS.md` is stale (2026-11-17); this file supersedes it.
+
+---
+
+## 6. Things that went wrong before (don't repeat)
+
+- Translating answer notes with the 7B model: malformed JSON, translated
+  quoted English, Chinese output. Arabic answers are done in code.
+- `schtasks /End` + `/Run` reported success but left the old server
+  running: use `Restart-InsightPilot.ps1`.
+- A Streamlit hot reload kept the old `src/settings.py` → `KeyError:
+  'language'`; main.py now uses `.get` for new keys, but restart anyway.
+- `pip install` was blocked by the permission classifier: ask the user to
+  run installs (`! .venv/Scripts/python.exe -m pip install ...`).
+- Concurrent evaluation runs → Power BI 10054 resets and HTTP 500s.
+- Data published mid-evaluation → mixed results, run discarded.
+- Shell heredocs dropped backslashes in Python/regex edits several times.
