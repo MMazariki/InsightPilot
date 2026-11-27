@@ -22,8 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SERIES = "#2a78d6"
 GOOD = "#0ca30c"
 CRITICAL = "#d03b3b"
-MUTED = "#52514e"
-GRID = "#e8e7e3"
+# Text and grid colours follow light/dark mode (src/theme.py).
+TEXT = {"light": {"ink": "#0b0b0b", "muted": "#52514e", "grid": "#e8e7e3"},
+        "dark": {"ink": "#E6E9F0", "muted": "#A9B1BE", "grid": "#2A3242"}}
+
+
+def _text(name):
+    from src import theme
+
+    return TEXT[theme.current()][name]
 
 
 # ------------------------------------------------------------------ jobs
@@ -54,8 +61,8 @@ def _log_tail(kind, lines=6):
 # ---------------------------------------------------------------- charts
 
 def _axis(title=None, fmt=None):
-    return alt.Axis(title=title, format=fmt, grid=True, gridColor=GRID,
-                    labelColor=MUTED, titleColor=MUTED, domain=False, ticks=False)
+    return alt.Axis(title=title, format=fmt, grid=True, gridColor=_text("grid"),
+                    labelColor=_text("muted"), titleColor=_text("muted"), domain=False, ticks=False)
 
 
 def _bars(frame, label, value_title):
@@ -65,7 +72,7 @@ def _bars(frame, label, value_title):
                                for p, t in zip(frame["passed"], frame["total"])])
     base = alt.Chart(frame).encode(
         y=alt.Y(f"{label}:N", sort=None, title=None,
-                axis=alt.Axis(labelColor="#0b0b0b", labelLimit=220, domain=False,
+                axis=alt.Axis(labelColor=_text("ink"), labelLimit=220, domain=False,
                               ticks=False)),
         x=alt.X("rate:Q", scale=alt.Scale(domain=[0, 1]),
                 axis=_axis(value_title, "%")),
@@ -74,7 +81,7 @@ def _bars(frame, label, value_title):
                  alt.Tooltip("total:Q", title="Questions"),
                  alt.Tooltip("rate:Q", title="Pass rate", format=".0%")])
     bars = base.mark_bar(color=SERIES, cornerRadiusEnd=4, height=18)
-    text = base.mark_text(align="left", dx=6, color="#0b0b0b", fontSize=12).encode(
+    text = base.mark_text(align="left", dx=6, color=_text("ink"), fontSize=12).encode(
         text="text:N")
     return (bars + text).properties(height=46 * len(frame) + 20).configure_view(
         strokeWidth=0)
@@ -90,7 +97,7 @@ def _trend(runs, kind):
     frame = pd.DataFrame(rows)
     base = alt.Chart(frame).encode(
         x=alt.X("run:N", sort=None, title=None, axis=alt.Axis(labelAngle=0,
-                                                               labelColor=MUTED)),
+                                                               labelColor=_text("muted"))),
         y=alt.Y("rate:Q", scale=alt.Scale(domain=[0, 1]), axis=_axis("Passed", "%")),
         tooltip=[alt.Tooltip("run:N", title="Run"), alt.Tooltip("set:N", title="Set"),
                  alt.Tooltip("label:N", title="Passed"),

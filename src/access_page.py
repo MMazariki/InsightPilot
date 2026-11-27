@@ -27,6 +27,7 @@ EMAIL_HELP = ("Results this user emails from the chat go out on their behalf: "
 SHORT_LABELS = {
     "power_bi": "Power BI",
     "documents": "Documents",
+    "dbchat": "DBChat",
     "actions": "Actions",
     "evaluation": "Evaluation",
     "admin_settings": "Admin page",

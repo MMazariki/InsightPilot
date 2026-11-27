@@ -15,6 +15,7 @@ from src.security import users as auth_users
 from src.actions import detect as action_detect
 import powerbi_embed_component as report_component
 from src import settings as app_settings
+from src import theme
 from src.visual_builder import chart_choices, with_chart_type
 
 
@@ -74,18 +75,7 @@ st.set_page_config(
 # =====================================================
 
 st.html(
-    """
-<style>
-:root {
-    --ip-ink: #101828;
-    --ip-muted: #667085;
-    --ip-line: #E4E7EC;
-    --ip-surface: #FFFFFF;
-    --ip-canvas: #F4F6FB;
-    --ip-navy: #0B1F4B;
-    --ip-blue: #2251D1;
-    --ip-teal: #14B8A6;
-}
+    "<style>" + theme.css_variables() + """
 
 /* Page chrome */
 [data-testid="stHeader"], [data-testid="stToolbar"], #MainMenu, footer {
@@ -163,7 +153,7 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
     background: transparent; padding: .55rem .2rem; gap: .7rem;
 }
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
-    background: #EEF3FF; border-radius: 14px; padding: .65rem .9rem;
+    background: var(--ip-bubble); border-radius: 14px; padding: .65rem .9rem;
 }
 [data-testid="stChatMessage"] table {
     font-size: .88rem; border-collapse: separate; border-spacing: 0;
@@ -171,11 +161,11 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
     font-variant-numeric: tabular-nums;
 }
 [data-testid="stChatMessage"] th {
-    background: #F2F4F8; color: #344054; font-weight: 600; text-align: left;
+    background: var(--ip-th); color: var(--ip-text-1); font-weight: 600; text-align: left;
     border: none !important; border-bottom: 1px solid var(--ip-line) !important;
 }
 [data-testid="stChatMessage"] td {
-    border: none !important; border-bottom: 1px solid #F0F2F5 !important;
+    border: none !important; border-bottom: 1px solid var(--ip-row-line) !important;
 }
 [data-testid="stChatMessage"] tr:last-child td { border-bottom: none !important; }
 [data-testid="stChatMessage"] td:not(:first-child),
@@ -190,59 +180,62 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
 .ip-welcome p { color: var(--ip-muted); font-size: .93rem; margin: 0; }
 .ip-try {
     font-size: .74rem; font-weight: 600; letter-spacing: .08em;
-    text-transform: uppercase; color: #98A2B3; margin: 22px 0 2px 2px;
+    text-transform: uppercase; color: var(--ip-faint); margin: 22px 0 2px 2px;
 }
 .st-key-starters button {
     width: 100%; min-height: 58px; text-align: left; justify-content: flex-start;
     border-radius: 12px; border: 1px solid var(--ip-line);
-    background: #FAFBFD; color: var(--ip-ink); font-weight: 500;
+    background: var(--ip-soft); color: var(--ip-ink); font-weight: 500;
     transition: border-color .15s, background .15s, transform .15s;
 }
 .st-key-starters button:hover {
-    border-color: var(--ip-blue); background: #F1F5FF; color: var(--ip-blue);
+    border-color: var(--ip-blue); background: var(--ip-hover); color: var(--ip-blue);
     transform: translateY(-1px);
 }
 .st-key-starters button p { font-size: .9rem; }
 
-/* Navigation bar: the two main pages as tabs, the admin pages as icons */
+/* Navigation bar: the main pages as tabs, the admin pages as icons */
 .st-key-ip_nav {
-    background: #fff; border: 1px solid var(--ip-line); border-radius: 14px;
+    background: var(--ip-surface); border: 1px solid var(--ip-line); border-radius: 14px;
     padding: 6px 10px; margin: -4px 0 4px 0;
 }
-.st-key-nav_chat button, .st-key-nav_documents button {
+.st-key-nav_chat button, .st-key-nav_documents button, .st-key-nav_dbchat button {
     border-radius: 10px; font-weight: 600; min-height: 40px;
 }
-.st-key-nav_chat button[kind="secondary"], .st-key-nav_documents button[kind="secondary"] {
-    border: 1px solid transparent; background: transparent; color: #475467;
+.st-key-nav_chat button[kind="secondary"], .st-key-nav_documents button[kind="secondary"],
+.st-key-nav_dbchat button[kind="secondary"] {
+    border: 1px solid transparent; background: transparent; color: var(--ip-text-2);
 }
 .st-key-nav_chat button[kind="secondary"]:hover,
-.st-key-nav_documents button[kind="secondary"]:hover {
-    background: #F1F5FF; color: var(--ip-blue);
+.st-key-nav_documents button[kind="secondary"]:hover,
+.st-key-nav_dbchat button[kind="secondary"]:hover {
+    background: var(--ip-hover); color: var(--ip-blue);
 }
 .st-key-open_admin button, .st-key-open_evaluation button,
-.st-key-open_alerts button, .st-key-open_access button {
+.st-key-open_alerts button, .st-key-open_access button, .st-key-theme_toggle button {
     border-radius: 10px; border: 1px solid var(--ip-line);
-    color: #475467; background: #fff; padding-left: 0; padding-right: 0;
+    color: var(--ip-text-2); background: var(--ip-surface); padding-left: 0; padding-right: 0;
 }
 .st-key-open_admin button[kind="primary"], .st-key-open_evaluation button[kind="primary"],
 .st-key-open_alerts button[kind="primary"], .st-key-open_access button[kind="primary"] {
     background: var(--ip-blue); border-color: var(--ip-blue); color: #fff;
 }
 .st-key-open_admin button:hover, .st-key-open_evaluation button:hover,
-.st-key-open_alerts button:hover, .st-key-open_access button:hover {
+.st-key-open_alerts button:hover, .st-key-open_access button:hover,
+.st-key-theme_toggle button:hover {
     border-color: var(--ip-blue); }
 
 /* Buttons and input */
 .st-key-new_chat button {
     border-radius: 10px; border: 1px solid var(--ip-line);
-    color: #344054; font-weight: 500; background: #fff;
+    color: var(--ip-text-1); font-weight: 500; background: var(--ip-surface);
 }
 .st-key-new_chat button:hover { border-color: var(--ip-blue); color: var(--ip-blue); }
 [data-testid="stChatInput"] {
-    border-radius: 14px; border: 1px solid #D0D5DD; background: #fff;
+    border-radius: 14px; border: 1px solid var(--ip-input-line); background: var(--ip-surface);
 }
 [data-testid="stChatInput"] > div,
-[data-testid="stChatInput"] textarea { background: #fff !important; }
+[data-testid="stChatInput"] textarea { background: var(--ip-surface) !important; }
 [data-testid="stChatInput"] > div { border: none !important; border-radius: 14px; }
 [data-testid="stChatInput"]:focus-within {
     border-color: var(--ip-blue); box-shadow: 0 0 0 3px rgba(34, 81, 209, .14);
@@ -256,16 +249,21 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
     unicode-bidi: plaintext; text-align: start;
 }
 [data-testid="stExpander"] details {
-    border-radius: 10px; border-color: var(--ip-line); background: #FAFBFD;
+    border-radius: 10px; border-color: var(--ip-line); background: var(--ip-soft);
 }
-[data-testid="stExpander"] summary p { font-size: .85rem; color: #475467; }
+[data-testid="stExpander"] summary p { font-size: .85rem; color: var(--ip-text-2); }
 .st-key-admin_card h3 { font-size: 1.08rem; font-weight: 650; padding-top: .9rem; }
-.ip-foot { text-align: center; color: #98A2B3; font-size: .76rem; margin-top: 10px; }
-.ip-voice-hint { color: #667085; font-size: .78rem; margin: -6px 2px 0 2px; }
-.ip-voice-hint b { color: #344054; }
+.ip-foot { text-align: center; color: var(--ip-faint); font-size: .76rem; margin-top: 10px; }
+.ip-voice-hint { color: var(--ip-muted); font-size: .78rem; margin: -6px 2px 0 2px; }
+.ip-voice-hint b { color: var(--ip-text-1); }
 </style>
 """
 )
+
+# The light/dark button (navigation bar) stores the choice in the browser
+# and reloads the page: src/theme.py.
+theme.apply_pending()
+
 
 def _logo_html(size):
     if not ICON_FILE.exists():
@@ -318,7 +316,8 @@ action_card.init_state()
 if "view" not in st.session_state:
     requested_view = st.query_params.get("view")
     st.session_state.view = (requested_view if requested_view in
-                             ("admin", "documents", "evaluation", "access", "alerts")
+                             ("admin", "documents", "dbchat", "evaluation", "access",
+                              "alerts")
                              else "chat")
 
 # Rebuild the agent when the saved settings or API keys change.
@@ -525,6 +524,17 @@ if st.session_state.view == "documents":
     tagline = ("Ask your PDF documents in plain language. Answers come only from "
                "the documents, with file and page.")
 
+if st.session_state.view == "dbchat":
+    dbchat_settings = SETTINGS["dbchat"]
+    pills = (
+        f'<span class="ip-pill">Model · {html.escape(dbchat_settings["model"])}</span>'
+        + (f'<span class="ip-pill">Database · {html.escape(dbchat_settings["database_label"])}'
+           '</span>' if dbchat_settings["database_label"] else "")
+        + '<span class="ip-pill">Read-only SQL</span>'
+    )
+    tagline = ("Ask your SQL database in plain language. Every query is shown "
+               "and runs read-only.")
+
 def brand_bar(user=None):
     """The blue ribbon; with ``user``, a box with the signed-in user."""
 
@@ -576,10 +586,12 @@ def allowed(permission):
 
 # Each page needs one of the permissions an administrator assigns.
 VIEW_PERMISSION = {"chat": "power_bi", "documents": "documents",
+                   "dbchat": "dbchat",
                    "evaluation": "evaluation", "admin": "admin_settings",
                    "access": "manage_users", "alerts": "admin_settings"}
 if not allowed(VIEW_PERMISSION[st.session_state.view]):
-    usable = [v for v in ("chat", "documents", "access", "admin", "evaluation", "alerts")
+    usable = [v for v in ("chat", "documents", "dbchat", "access", "admin", "evaluation",
+                          "alerts")
               if allowed(VIEW_PERMISSION[v])]
     if not usable:
         left, middle, right = st.columns([1, 1.25, 1])
@@ -602,7 +614,9 @@ if not allowed(VIEW_PERMISSION[st.session_state.view]):
 MAIN_PAGES = [("chat", "Sales data (Power BI)", ":material/bar_chart:",
                "Ask questions answered from the Power BI sales model"),
               ("documents", "Documents", ":material/description:",
-               "Ask questions answered from your PDF documents")]
+               "Ask questions answered from your PDF documents"),
+              ("dbchat", "DBChat", ":material/database:",
+               "Ask questions answered from the SQL database (read-only)")]
 ADMIN_PAGES = [("evaluation", "open_evaluation", ":material/monitoring:",
                 "Evaluation dashboard: measured accuracy, insights and reruns"),
                ("alerts", "open_alerts", ":material/notifications:",
@@ -618,9 +632,11 @@ def navigation_bar():
     tabs = [page for page in MAIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     icons = [page for page in ADMIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     with st.container(key="ip_nav"):
-        widths = [1.7] * len(tabs) + [max(7.2 - 1.7 * len(tabs), 0.5)] \
-            + [0.42] * len(icons) + [1.3]
+        widths = [1.7] * len(tabs) + [max(6.78 - 1.7 * len(tabs), 0.5)] \
+            + [0.42] * len(icons) + [0.42, 1.3]
         columns = st.columns(widths, vertical_alignment="center")
+        with columns[-2]:
+            theme.toggle_button()
         for column, (view, label, icon, tip) in zip(columns, tabs):
             with column:
                 st.button(label, key=f"nav_{view}", icon=icon, help=tip,
@@ -690,6 +706,17 @@ if st.session_state.view == "documents":
     from src import documents_page
 
     documents_page.render(SETTINGS, CURRENT_USER)
+    st.stop()
+
+
+# =====================================================
+# DBCHAT PAGE (answers from the SQL database)
+# =====================================================
+
+if st.session_state.view == "dbchat":
+    from src import dbchat_page
+
+    dbchat_page.render(SETTINGS, CURRENT_USER)
     st.stop()
 
 

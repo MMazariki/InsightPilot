@@ -50,13 +50,13 @@ _TEMPLATE = """
   body { margin: 0; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
   button {
     display: inline-flex; align-items: center; gap: 6px;
-    background: #fff; color: #2251D1; border: 1px solid #D0D5DD; border-radius: 8px;
+    background: __BG__; color: __BLUE__; border: 1px solid __LINE__; border-radius: 8px;
     padding: 5px 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
   }
-  button:hover { border-color: #2251D1; }
-  button.on { background: #EEF2FF; border-color: #2251D1; }
-  button:disabled { color: #98A2B3; cursor: not-allowed; }
-  .note { font-size: 12px; color: #667085; margin-left: 8px; }
+  button:hover { border-color: __BLUE__; }
+  button.on { background: __ON__; border-color: __BLUE__; }
+  button:disabled { color: __FAINT__; cursor: not-allowed; }
+  .note { font-size: 12px; color: __MUTED__; margin-left: 8px; }
 </style>
 <button id="b" type="button"><span id="i">&#128266;</span><span id="t">Read aloud</span></button>
 <span class="note" id="n"></span>
@@ -142,4 +142,12 @@ def read_aloud_button(text, key, rate=1.0):
             .replace("__LANG__", json.dumps(language(text)))
             .replace("__ID__", json.dumps(str(key)))
             .replace("__RATE__", json.dumps(min(max(float(rate), 0.5), 2.0))))
+    # The button sits in its own frame: give it the page's colours.
+    from src import theme
+
+    colors = theme.colors()
+    for mark, name in (("__BG__", "--ip-surface"), ("__BLUE__", "--ip-blue"),
+                       ("__LINE__", "--ip-input-line"), ("__ON__", "--ip-hover"),
+                       ("__FAINT__", "--ip-faint"), ("__MUTED__", "--ip-muted")):
+        html = html.replace(mark, colors[name])
     components.html(html, height=40)

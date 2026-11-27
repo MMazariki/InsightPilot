@@ -6,12 +6,16 @@ read it before changing anything after a crash or a fresh start.
 
 ## What this is
 
-Streamlit app (`src/main.py`) on Windows. Two main pages after sign-in, as
+Streamlit app (`src/main.py`) on Windows. Three main pages after sign-in, as
 equal tabs: **Sales data (Power BI)** (plain-language questions → local
 Ollama models plan a JSON query → read-only DAX → Power BI REST API, chart
-pushed into an embedded report) and **Documents** (questions answered from
-PDFs per folder, with citations). English and Arabic, typed or spoken
-(local whisper.cpp).
+pushed into an embedded report), **Documents** (questions answered from
+PDFs per folder, with citations) and **DBChat** (`src/dbchat_page.py`,
+`src/dbchat/`: a tool-calling Ollama model queries a SQL database, default
+PostgreSQL `shop`, through the read-only MCP server
+`src/dbchat/mcp_server`; settings `settings["dbchat"]`, Admin → DBChat,
+permission `dbchat`). English and Arabic, typed or spoken (local
+whisper.cpp; DBChat is typed only).
 
 ## Resume after a crash
 
@@ -47,6 +51,12 @@ PDFs per folder, with citations). English and Arabic, typed or spoken
 - Report honestly: say what was tested live and what was not.
 
 ## Pitfalls that cost time before
+
+- Light/dark mode (`src/theme.py`): colours in CSS are `var(--ip-...)`
+  from `theme.LIGHT`/`theme.DARK`; never hard-code a light colour. The
+  Streamlit widget themes are `--theme.light.*`/`--theme.dark.*` in
+  `scripts/InsightPilot-Server.ps1`; a plain `--theme.base` there would
+  pin every browser to one mode.
 
 - Shell heredocs and `python -c` eat backslashes (`\b`, `\n`, `\\`, line
   continuations). Edit code with the Edit tool, or write a script file

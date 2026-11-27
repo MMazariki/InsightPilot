@@ -18,6 +18,13 @@ background while you are signed in to Windows.
 The app address is <http://localhost:8501>. It is reachable from this
 computer only.
 
+**Light or dark mode:** the moon / sun button in the navigation bar, next
+to your name, switches the whole interface: pages, inputs, tables, charts
+and the Read aloud button. The choice is kept per browser. Switching reloads
+the page: you stay signed in, but open chats start over. Until you choose,
+the app follows Windows' light or dark setting. (The embedded Power BI
+report and email previews keep their own colours.)
+
 ## Sign-in, users and folder access
 
 Everyone signs in (`src/security/`).
@@ -46,6 +53,7 @@ Everyone signs in (`src/security/`).
   |---|---|
   | Power BI | the main chat and report |
   | Documents | the Documents page, only the folders assigned to the user |
+  | DBChat | the DBChat page (questions about the SQL database, read-only) |
   | Actions | email, reminders and exports from the chat |
   | Evaluation | the evaluation dashboard |
   | Admin page | Admin settings (models, checks, Power BI, actions), Alerts, and the Documents index buttons |
@@ -145,6 +153,40 @@ documents do not cover a question, it says so instead of guessing.
 * **Search only in** limits a question to chosen files; short follow-up
   questions ("and for returns?") use the previous question too.
 * Design and decisions: [`docs/RAG_PLAN.md`](docs/RAG_PLAN.md).
+
+## Asking the SQL database (DBChat)
+
+The **DBChat** tab (or <http://localhost:8501/?view=dbchat>) answers
+questions about a SQL database, by default the PostgreSQL `shop` database.
+A local model (`qwen2.5:7b-instruct`) looks up the tables, writes SQL and
+runs it through a **read-only MCP server** (`src/dbchat/mcp_server`). The
+answer shows every step: the tables it looked at, each query with its rows,
+and a failed query's database error (the model then fixes its SQL).
+
+* **Who:** users with the DBChat permission (Users and folder access).
+* **Chat:** follow-up questions remember the last 4 questions. **New chat**
+  starts over. Arabic questions are answered in Arabic.
+* **Result** under an answer: all rows of the last query, with a CSV
+  download. **Open in SQL editor** copies the answer's SQL to the editor.
+* **Schema** (right): every table and view with its columns, primary keys
+  and foreign keys; **Preview rows** and **Ask about it**.
+* **SQL editor** (right): run your own read-only query.
+* **Read-only, four layers:** one statement starting with `SELECT`, `WITH`
+  or `EXPLAIN`; a read-only transaction (and `mcp_reader` has only `SELECT`
+  grants); every transaction rolled back and rows capped; the database
+  cancels a query after the time limit.
+* **Settings:** Admin → DBChat: the database address (any SQLAlchemy URL:
+  PostgreSQL, SQLite, MySQL), an optional password (stored encrypted like
+  the API keys; else PostgreSQL's `pgpass.conf`), row and time limits,
+  notes about the data for the model, the model and its options, example
+  questions, whether steps and the SQL editor are shown. **Test the
+  connection** lists the tables.
+* The server's own log is `logs\dbchat-mcp.log`. A demo SQLite copy of the
+  data: `.venv\Scripts\python.exe scripts\create_dbchat_sample_db.py`
+  makes `data\dbchat_sample.db` (address
+  `sqlite:///L:/projects/InsightPilot/data/dbchat_sample.db`).
+* This page was the separate DBChat project (`L:\projects\DBChat`); it now
+  runs inside InsightPilot, with its sign-in, permissions and settings.
 
 ## Charts in the Power BI report
 
@@ -327,6 +369,7 @@ is needed.
 | **Power BI** | Dataset, workspace, sign-in account, the report and page shown on the right, timeout. |
 | **Interface** | Starter questions, chat panel height, whether the query plan and DAX are shown, whether a chart of each answer is added to the Power BI report. |
 | **Voice** | Auto-send, speech model and spoken language (English, Arabic or detected). |
+| **DBChat** | The DBChat page: database address, password, row and time limits, notes for the model; Ollama address, model, temperature, context window, keep-loaded time, timeout, tool rounds, rows the model reads; example questions, steps and SQL editor on or off. Test the connection. |
 | **Documents** | Everything on the Documents page: PDF folder and subfolders; search and answer models and Ollama address; answer temperature, context window, keep-loaded time, timeout, the answer instructions (system prompt) and the not-found reply; passages per answer, candidates, minimum relevance, keyword search, fusion constant; follow-up memory; passage size and overlap, minimum text per page, header/footer detection, embedding batch and timeout, indexing on page open; example questions, passages and PDF buttons under answers, read aloud and its speed. Settings that change the index rebuild it automatically. |
 
 Things to know:

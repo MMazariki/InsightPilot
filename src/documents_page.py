@@ -100,7 +100,7 @@ def _render_answer(message, folder, show_excerpts, index, read_aloud=True,
                 st.markdown(f"**[{s['number']}] {s['file']}, {_pages(s)}**")
                 # Shown as plain text: a passage may contain Markdown
                 # characters ("##", "*") that must not be rendered.
-                st.html('<div style="font-size:.85rem;color:#667085;'
+                st.html('<div style="font-size:.85rem;color:var(--ip-muted);'
                         'white-space:pre-wrap;line-height:1.45">'
                         + html.escape(s["text"]) + "</div>")
     if not show_downloads:

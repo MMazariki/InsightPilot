@@ -412,6 +412,172 @@ def _actions_tab(a, secrets):
     return block, secret_changes
 
 
+def _dbchat_tab(c, secrets):
+    """The DBChat page's settings. Returns ``(block, secret_changes)``."""
+
+    st.caption("The DBChat page answers questions about a SQL database with a "
+               "local Ollama model. The model reaches the database only through "
+               "the read-only MCP server: one SELECT per query, read-only "
+               "transaction, a row limit and a time limit. Nothing leaves this "
+               "computer. Who may open the page: Users and folder access → the "
+               "DBChat permission.")
+
+    st.markdown("**Database**")
+    one, two = st.columns([2, 1])
+    with one:
+        db_url = st.text_input(
+            "Database address (SQLAlchemy URL)", value=c["database_url"],
+            key=_key("dbc_url"),
+            help="For example postgresql+psycopg://mcp_reader@localhost:5432/shop, "
+                 "sqlite:///C:/data/app.db or mysql+pymysql://user@host/db. Leave "
+                 "the password out: use the password box, or PostgreSQL's "
+                 "pgpass.conf. Use an account that may only read.")
+    with two:
+        db_label = st.text_input(
+            "Name shown on the page", value=c["database_label"], key=_key("dbc_label"),
+            help="Empty shows the address without its password.")
+    saved_password = bool(secrets.get("dbchat_db_password"))
+    one, two = st.columns([2, 1], vertical_alignment="bottom")
+    with one:
+        db_password = st.text_input(
+            "Database password (optional)", type="password", key=_key("dbc_password"),
+            placeholder="Saved — type to replace" if saved_password
+            else "Not needed when pgpass.conf has it",
+            help="Stored encrypted for your Windows account, like the API keys; "
+                 "used only when the address has no password.")
+    with two:
+        db_password_rm = (st.checkbox("Remove the saved password", key=_key("dbc_password_rm"))
+                          if saved_password else False)
+    try:
+        from sqlalchemy.engine import make_url
+
+        if make_url(db_url).password:
+            st.warning("This address contains a password, which is then stored in "
+                       "plain text in config\\settings.json. Put it in the password "
+                       "box instead.", icon=":material/key:")
+    except Exception:
+        pass
+    if st.button("Test the connection", key=_key("dbc_test"), icon=":material/cable:",
+                 help="Starts the read-only server with the address and password "
+                      "above (saved or not) and lists the tables."):
+        _dbchat_test(c, db_url, (db_password or "").strip() or secrets.get(
+            "dbchat_db_password", ""))
+    one, two = st.columns(2)
+    with one:
+        max_rows = st.number_input(
+            "Maximum rows per query", 1, 10000, int(c["max_rows"]), key=_key("dbc_rows"),
+            help="The server never returns more rows than this.")
+    with two:
+        query_timeout = st.number_input(
+            "Query timeout (seconds)", 1, 600, int(c["query_timeout"]),
+            key=_key("dbc_timeout"),
+            help="The database cancels a query that runs longer.")
+    notes = st.text_area(
+        "Notes about this database for the model (optional)", value=c["database_notes"],
+        height=90, key=_key("dbc_notes"),
+        help="Added to the model's instructions, e.g. 'Amounts are in SAR. "
+             "Cancelled orders have status cancelled; leave them out of revenue.'")
+
+    st.markdown("**Model**")
+    one, two, three = st.columns(3)
+    with one:
+        ollama_url = st.text_input("Ollama address", value=c["ollama_url"],
+                                   key=_key("dbc_ollama"))
+        model = st.text_input(
+            "Model", value=c["model"], key=_key("dbc_model"),
+            help="Must support tool calling, e.g. qwen2.5:7b-instruct, llama3.1:8b, "
+                 "qwen3:8b.")
+        installed = _ollama_models(ollama_url)
+        if installed is not None and model not in installed \
+                and f"{model}:latest" not in installed:
+            st.warning(f"{model} is not installed: `ollama pull {model}`.",
+                       icon=":material/download:")
+    with two:
+        temperature = st.number_input(
+            "Temperature", 0.0, 2.0, float(c["temperature"]), step=0.1,
+            key=_key("dbc_temperature"),
+            help="0 gives the same SQL for the same question.")
+        num_ctx = st.number_input(
+            "Context window (tokens)", 1024, 131072, int(c["num_ctx"]), step=1024,
+            key=_key("dbc_ctx"),
+            help="Holds the instructions, the schema looked up and recent "
+                 "questions. 8192 fits a 7B model on a 6 GB GPU.")
+        keep_alive = st.text_input(
+            "Keep the model loaded for", value=c["keep_alive"], key=_key("dbc_keep"),
+            help="Ollama duration such as 5m or 1h; empty uses Ollama's default.")
+    with three:
+        answer_timeout = st.number_input(
+            "Answer timeout per step (seconds)", 10, 3600, int(c["answer_timeout"]),
+            key=_key("dbc_answer_timeout"))
+        rounds = st.number_input(
+            "Tool rounds per question", 1, 50, int(c["max_tool_rounds"]),
+            key=_key("dbc_rounds"),
+            help="The model gives up after this many rounds of tool calls.")
+        rows_for_model = st.number_input(
+            "Rows the model reads per query", 1, 500, int(c["rows_for_model"]),
+            key=_key("dbc_model_rows"),
+            help="The page shows every row; the model reads at most this many, "
+                 "to keep small models accurate.")
+
+    st.markdown("**Page**")
+    one, two = st.columns(2)
+    with one:
+        examples = st.text_area(
+            "Example questions (one per line)", value="\n".join(c["example_questions"]),
+            height=100, key=_key("dbc_examples"), help="Shown on an empty chat. Up to 6.")
+    with two:
+        show_steps = st.checkbox("Show each step (tables looked up, SQL, rows)",
+                                 value=c["show_steps"], key=_key("dbc_steps"))
+        sql_editor = st.checkbox("SQL editor next to the chat", value=c["sql_editor"],
+                                 key=_key("dbc_editor"),
+                                 help="Lets users run their own read-only queries.")
+
+    block = {"database_url": db_url, "database_label": db_label, "ollama_url": ollama_url,
+             "model": model, "temperature": temperature, "num_ctx": num_ctx,
+             "keep_alive": keep_alive, "answer_timeout": answer_timeout,
+             "max_tool_rounds": rounds, "rows_for_model": rows_for_model,
+             "max_rows": max_rows, "query_timeout": query_timeout,
+             "show_steps": show_steps, "sql_editor": sql_editor,
+             "database_notes": notes, "example_questions": examples.splitlines()}
+    changes = {}
+    if db_password_rm:
+        changes["dbchat_db_password"] = ""
+    elif (db_password or "").strip():
+        changes["dbchat_db_password"] = db_password.strip()
+    return block, changes
+
+
+def _ollama_models(base_url):
+    try:
+        return set(llm.list_ollama_models(base_url))
+    except Exception:
+        return None
+
+
+def _dbchat_test(c, db_url, password):
+    from src.dbchat import service
+    from src.dbchat.mcp_client import McpClient
+
+    problem = service.url_problem(db_url)
+    if problem:
+        st.error(problem)
+        return
+    client = McpClient(service.full_url(db_url, password), service.SERVER_LOG,
+                       max_rows=c["max_rows"], timeout_seconds=c["query_timeout"])
+    try:
+        with st.spinner("Connecting..."):
+            names = client.call("list_tables")
+        tables, views = names.get("tables") or [], names.get("views") or []
+        st.success(f"Connected to {service.display_url(db_url)}: {len(tables)} table(s), "
+                   f"{len(views)} view(s)" + (": " + ", ".join((tables + views)[:12])
+                                              if tables or views else "."),
+                   icon=":material/check_circle:")
+    except Exception as exc:
+        st.error(f"Could not connect: {exc}", icon=":material/error:")
+    finally:
+        client.close()
+
+
 def _smtp_test(a, secrets):
     from src.actions.executors import run_email_smtp
 
@@ -444,7 +610,7 @@ def render(agent_mode_in_use, voice_installed):
         st.success(notice, icon=":material/check_circle:")
 
     tabs = st.tabs(["Models", "Answer checks", "Power BI", "Interface",
-                    "Voice", "Documents", "Actions", "About"])
+                    "Voice", "Documents", "DBChat", "Actions", "About"])
 
     # ---------------------------------------------------------- Models
     with tabs[0]:
@@ -873,12 +1039,17 @@ def render(agent_mode_in_use, voice_installed):
                 "Read aloud speed", 0.5, 2.0, float(d["read_aloud_rate"]),
                 step=0.1, key=_key("doc_rate"))
 
-    # --------------------------------------------------------- Actions
+    # ---------------------------------------------------------- DBChat
     with tabs[6]:
+        dbchat, dbchat_secrets = _dbchat_tab(saved["dbchat"], secrets)
+
+    # --------------------------------------------------------- Actions
+    with tabs[7]:
         actions, action_secrets = _actions_tab(saved["actions"], secrets)
+    action_secrets = {**action_secrets, **dbchat_secrets}
 
     # ----------------------------------------------------------- About
-    with tabs[7]:
+    with tabs[8]:
         st.markdown(
             f"""
 * Settings file: `{app_settings.SETTINGS_FILE}`
@@ -956,6 +1127,7 @@ def render(agent_mode_in_use, voice_installed):
             "show_downloads": doc_downloads,
             "read_aloud_rate": doc_rate,
         },
+        "dbchat": dbchat,
         "actions": actions,
     }
     clean, errors = app_settings.validate(edited)

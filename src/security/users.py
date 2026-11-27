@@ -40,6 +40,7 @@ USERS_FILE = ROOT / "config" / "users.json"
 PERMISSIONS = {
     "power_bi": "Ask Power BI questions (the main chat and report)",
     "documents": "Use the Documents page (only the folders assigned below)",
+    "dbchat": "Use the DBChat page (questions about the SQL database, read-only)",
     "actions": "Email, reminders and exports from the chat",
     "evaluation": "Evaluation dashboard",
     "admin_settings": "Admin settings page (models, checks, Power BI, actions)",

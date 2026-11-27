@@ -43,11 +43,16 @@ $streamlitArgs = @(
     '--server.headless', 'true',
     '--server.enableStaticServing', 'true',
     '--browser.gatherUsageStats', 'false',
-    '--theme.base', 'light',
-    '--theme.primaryColor', '#2251D1',
-    '--theme.backgroundColor', '#F4F6FB',
-    '--theme.secondaryBackgroundColor', '#EEF1F7',
-    '--theme.textColor', '#101828'
+    # A light and a dark theme: the light/dark button in the navigation bar
+    # (src/theme.py) picks one per browser. Keep in step with src/theme.py.
+    '--theme.light.primaryColor', '#2251D1',
+    '--theme.light.backgroundColor', '#F4F6FB',
+    '--theme.light.secondaryBackgroundColor', '#EEF1F7',
+    '--theme.light.textColor', '#101828',
+    '--theme.dark.primaryColor', '#4A74E0',
+    '--theme.dark.backgroundColor', '#0E1117',
+    '--theme.dark.secondaryBackgroundColor', '#1A202C',
+    '--theme.dark.textColor', '#E6E9F0'
 )
 
 Write-ServerLog "Server supervisor started (agent: $env:INSIGHTPILOT_AGENT)."

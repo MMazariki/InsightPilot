@@ -47,7 +47,7 @@ snapshot (2026-11-17) and is out of date where it differs from this file.
 ### Pages (`src/main.py`, 970 lines)
 - Sign-in first (`src/security/login.py`, users in `config/users.json`).
 - `navigation_bar()` on every page: tabs `nav_chat` ("Sales data (Power
-  BI)") and `nav_documents`; icons `open_evaluation`, `open_alerts`,
+  BI)"), `nav_documents` and `nav_dbchat`; icons `open_evaluation`, `open_alerts`,
   `open_admin`, `open_access`; account menu `acct_nav`. Each only with its
   permission (`VIEW_PERMISSION`). `go(view)` sets `st.session_state.view`
   and `?view=`.
@@ -94,6 +94,21 @@ GPU (RTX 3050). Not Arabic's cost.
   Arabic when asked in Arabic (`rag/answer.py` `ARABIC_RULE`), one retry
   if Cyrillic/CJK slips in (`FOREIGN_SCRIPT`).
 - Read aloud (`src/read_aloud.py`) picks an Arabic voice for Arabic text.
+
+### DBChat page (`src/dbchat_page.py`, `src/dbchat/`), added 2026-11-27
+- Merged from the separate `L:\projects\DBChat` project. View `dbchat`,
+  permission `dbchat`, settings block `dbchat` (Admin → DBChat; password
+  secret `dbchat_db_password`, else `%APPDATA%\postgresql\pgpass.conf`).
+- `service.client()`: one shared `McpClient` (stdio subprocess
+  `python -m src.dbchat.mcp_server`, own event loop in a thread), replaced
+  when the address/limits change. Server log `logs/dbchat-mcp.log`.
+- `agent.Agent.run()` yields events (tool_call/tool_result/token/retry/
+  done/error); `NUDGE` once when the answer has SQL whose last run failed;
+  Arabic questions get `ARABIC_NOTE` in code (an "answer in the question's
+  language" prompt line made the 7B answer English in Arabic).
+- Tests `tests/test_dbchat.py` (SQLite copy made by
+  `scripts/create_dbchat_sample_db.py`, scripted `FakeLLM`).
+- Needs `sqlalchemy` and `psycopg[binary]` in the venv (requirements.txt).
 
 ### Voice (`src/voice.py`)
 - whisper.cpp via `pywhispercpp`, CPU only (i5-9400F, no CUDA build).

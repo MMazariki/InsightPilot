@@ -164,6 +164,34 @@ DEFAULTS = {
         "show_downloads": True,
         "read_aloud_rate": 1.0,
     },
+    # DBChat page: questions about a SQL database, answered by a local model
+    # through the read-only MCP server in src/dbchat/mcp_server.
+    "dbchat": {
+        # SQLAlchemy address. Without a password in it, the saved password
+        # (Admin -> DBChat) is used, else PostgreSQL's pgpass.conf.
+        "database_url": "postgresql+psycopg://mcp_reader@localhost:5432/shop",
+        "database_label": "shop (PostgreSQL)",
+        "ollama_url": "http://localhost:11434",
+        "model": "qwen2.5:7b-instruct",
+        "temperature": 0.0,
+        "num_ctx": 8192,
+        "keep_alive": "5m",
+        "answer_timeout": 240,
+        "max_tool_rounds": 12,
+        "rows_for_model": 50,
+        # Read-only server limits
+        "max_rows": 200,
+        "query_timeout": 10,
+        # Page
+        "show_steps": True,
+        "sql_editor": True,
+        "database_notes": "",
+        "example_questions": [
+            "Which 5 customers spent the most?",
+            "Revenue by product category",
+            "How many orders per status?",
+        ],
+    },
     # Actions on an answer (email, Teams, To Do, export), each one only after
     # the user approves the exact draft: docs/AGENT_ACTIONS_PLAN.md.
     "actions": {
@@ -232,10 +260,15 @@ LIMITS = {
     "daily_cap": (0, 1000),
     "draft_expiry_minutes": (1, 240),
     "smtp_port": (1, 65535),
+    "dbchat_num_ctx": (1024, 131072),
+    "max_tool_rounds": (1, 50),
+    "rows_for_model": (1, 500),
+    "max_rows": (1, 10000),
+    "query_timeout": (1, 600),
 }
 
 SECRET_NAMES = ("planner_api_key", "verifier_api_key", "teams_webhook_url",
-                "smtp_password")
+                "smtp_password", "dbchat_db_password")
 
 _EMAIL = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
@@ -452,6 +485,7 @@ def validate(raw):
         errors.append("Documents: the overlap must be smaller than the passage size.")
         clean["documents"]["overlap_chars"] = base["overlap_chars"]
 
+    clean["dbchat"] = _clean_dbchat(raw.get("dbchat"), errors)
     clean["actions"] = _clean_actions(raw.get("actions"), errors)
     return clean, errors
 
@@ -543,8 +577,46 @@ def _clean_actions(raw, errors):
     return clean
 
 
+def _clean_dbchat(raw, errors):
+    raw = raw if isinstance(raw, dict) else {}
+    base = DEFAULTS["dbchat"]
+    clean = copy.deepcopy(base)
+    for name in ("ollama_url", "model"):
+        clean[name] = _text(raw.get(name, base[name])) or base[name]
+    clean["database_label"] = _text(raw.get("database_label", base["database_label"]))
+    clean["keep_alive"] = _text(raw.get("keep_alive", base["keep_alive"]))
+    clean["database_notes"] = (raw.get("database_notes", "").strip()
+                               if isinstance(raw.get("database_notes"), str) else "")
+    url = _text(raw.get("database_url", base["database_url"])) or base["database_url"]
+    from src.dbchat.service import url_problem
+
+    problem = url_problem(url)
+    if problem:
+        errors.append("DBChat: " + problem)
+        url = base["database_url"]
+    clean["database_url"] = url
+    for name in ("show_steps", "sql_editor"):
+        clean[name] = bool(raw.get(name, base[name]))
+    examples = raw.get("example_questions", base["example_questions"])
+    if isinstance(examples, list):
+        clean["example_questions"] = [
+            q.strip() for q in examples if isinstance(q, str) and q.strip()][:6]
+    labels = {"temperature": ("Temperature", float, "answer_temperature"),
+              "num_ctx": ("Context window", int, "dbchat_num_ctx"),
+              "answer_timeout": ("Answer timeout", int, "answer_timeout"),
+              "max_tool_rounds": ("Tool rounds per question", int, "max_tool_rounds"),
+              "rows_for_model": ("Rows the model reads", int, "rows_for_model"),
+              "max_rows": ("Maximum rows per query", int, "max_rows"),
+              "query_timeout": ("Query timeout", int, "query_timeout")}
+    for name, (label, kind, limit) in labels.items():
+        value = _number(raw.get(name, base[name]), limit, kind, False, errors,
+                        f"DBChat: {label}")
+        clean[name] = base[name] if value is None else value
+    return clean
+
+
 # Settings that are not part of the measured Power BI assistant.
-UNMEASURED_BLOCKS = ("documents", "actions")
+UNMEASURED_BLOCKS = ("documents", "actions", "dbchat")
 
 
 def is_default(settings):
