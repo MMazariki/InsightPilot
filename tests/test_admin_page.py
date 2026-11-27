@@ -245,7 +245,8 @@ def test_gear_button_opens_admin_and_the_tab_returns(app):
     assert not app.exception
     assert app.session_state.view == "admin"
     assert [tab.label for tab in app.tabs] == [
-        "Models", "Answer checks", "Power BI", "Interface", "Voice", "Documents", "DBChat", "Actions",
+        "Models", "Answer checks", "Power BI", "Interface", "Voice", "Documents", "DBChat", "Images",
+        "Actions",
         "About"]
     assert app.button(key="adm_save").disabled  # nothing changed yet
     app.button(key="nav_chat").click().run()

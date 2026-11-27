@@ -68,3 +68,6 @@ rag_index/
 
 # Action exports (answer tables saved as Excel/CSV)
 exports/
+
+# Image service: its own Python 3.12 environment (scripts/setup_imagegen.ps1)
+.venv-imagegen/

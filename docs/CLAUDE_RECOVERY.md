@@ -84,6 +84,33 @@ snapshot (2026-11-17) and is out of date where it differs from this file.
 Speed: ~45 s per answer, mostly the two 7B models swapping on the 6 GB
 GPU (RTX 3050). Not Arabic's cost.
 
+### Images page (`src/images_page.py`), added 2026-11-27
+- Mask canvas `src/mask_canvas.py` (Streamlit components v2, inline JS;
+  returns a black/white mask at the picture's size).
+- Image service `imagegen/server.py` (FastAPI, 127.0.0.1:8610) in
+  `.venv-imagegen` (Python 3.12, torch 2.14.1+cu126); started by
+  `InsightPilot-Server.ps1` (`Start-ImageService`), stopped by
+  `Stop-IPServer`; log `logs/imagegen.log`. Models in
+  `models/huggingface`: `Lykon/dreamshaper-8-inpainting` (/describe) and
+  `Fantasy-Studio/Paint-by-Example` (/reference; its image encoder is
+  loaded by hand: diffusers 0.43 moved it to pipelines/deprecated).
+- One model on the GPU at a time, released after 10 idle minutes; the
+  page unloads Ollama's models first (`free_ollama`). Crop around the
+  mask → work size → blend back with a feathered mask (`imagegen/regions.py`).
+- "Paste it exactly" needs no service (Pillow only).
+- Quality "best" = SDXL inpainting (`best_model`), `enable_model_cpu_offload`
+  on GPUs < 10 GB (`server.needs_offload`). Paint by Example has no SDXL
+  version: quality applies to described changes only.
+- Maker-checker (`images_page._generate` + `src/image_judge.py`): up to
+  `attempts`, consecutive seeds; checker = Ollama vision model
+  (`qwen3.5:4b`, `keep_alive: 0` so the GPU is free for the next attempt);
+  pass = done and score >= `pass_score` (8); best kept by `rank`; halo/edge
+  complaints extend the next negative prompt.
+- The model gets a mask 3x `feather` wider than the blend reaches
+  (`regions.model_mask`): models draw a dotted line on their mask edge;
+  2x still showed it at strength 1.0.
+- Tests `tests/test_images.py` (fake pipeline, fake HTTP).
+
 ### Documents page (`src/documents_page.py`, `src/rag/`)
 - PDFs in `documents\<folder>\` (102 = a CV, 103 = travel brochures);
   index in `rag_index/`; only folders assigned to the user.

@@ -199,16 +199,18 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
     background: var(--ip-surface); border: 1px solid var(--ip-line); border-radius: 14px;
     padding: 6px 10px; margin: -4px 0 4px 0;
 }
-.st-key-nav_chat button, .st-key-nav_documents button, .st-key-nav_dbchat button {
+.st-key-nav_chat button, .st-key-nav_documents button, .st-key-nav_dbchat button,
+.st-key-nav_images button {
     border-radius: 10px; font-weight: 600; min-height: 40px;
 }
 .st-key-nav_chat button[kind="secondary"], .st-key-nav_documents button[kind="secondary"],
-.st-key-nav_dbchat button[kind="secondary"] {
+.st-key-nav_dbchat button[kind="secondary"], .st-key-nav_images button[kind="secondary"] {
     border: 1px solid transparent; background: transparent; color: var(--ip-text-2);
 }
 .st-key-nav_chat button[kind="secondary"]:hover,
 .st-key-nav_documents button[kind="secondary"]:hover,
-.st-key-nav_dbchat button[kind="secondary"]:hover {
+.st-key-nav_dbchat button[kind="secondary"]:hover,
+.st-key-nav_images button[kind="secondary"]:hover {
     background: var(--ip-hover); color: var(--ip-blue);
 }
 .st-key-open_admin button, .st-key-open_evaluation button,
@@ -316,7 +318,7 @@ action_card.init_state()
 if "view" not in st.session_state:
     requested_view = st.query_params.get("view")
     st.session_state.view = (requested_view if requested_view in
-                             ("admin", "documents", "dbchat", "evaluation", "access",
+                             ("admin", "documents", "dbchat", "images", "evaluation", "access",
                               "alerts")
                              else "chat")
 
@@ -524,6 +526,15 @@ if st.session_state.view == "documents":
     tagline = ("Ask your PDF documents in plain language. Answers come only from "
                "the documents, with file and page.")
 
+if st.session_state.view == "images":
+    pills = (
+        '<span class="ip-pill">Local image model · '
+        + html.escape(SETTINGS["images"]["describe_model"].split("/")[-1]) + '</span>'
+        '<span class="ip-pill">Pictures stay on this computer</span>'
+    )
+    tagline = ("Change part of a picture: paint a mask, then describe the change "
+               "or give a picture to put there.")
+
 if st.session_state.view == "dbchat":
     dbchat_settings = SETTINGS["dbchat"]
     pills = (
@@ -586,11 +597,11 @@ def allowed(permission):
 
 # Each page needs one of the permissions an administrator assigns.
 VIEW_PERMISSION = {"chat": "power_bi", "documents": "documents",
-                   "dbchat": "dbchat",
+                   "dbchat": "dbchat", "images": "images",
                    "evaluation": "evaluation", "admin": "admin_settings",
                    "access": "manage_users", "alerts": "admin_settings"}
 if not allowed(VIEW_PERMISSION[st.session_state.view]):
-    usable = [v for v in ("chat", "documents", "dbchat", "access", "admin", "evaluation",
+    usable = [v for v in ("chat", "documents", "dbchat", "images", "access", "admin", "evaluation",
                           "alerts")
               if allowed(VIEW_PERMISSION[v])]
     if not usable:
@@ -616,7 +627,9 @@ MAIN_PAGES = [("chat", "Sales data (Power BI)", ":material/bar_chart:",
               ("documents", "Documents", ":material/description:",
                "Ask questions answered from your PDF documents"),
               ("dbchat", "DBChat", ":material/database:",
-               "Ask questions answered from the SQL database (read-only)")]
+               "Ask questions answered from the SQL database (read-only)"),
+              ("images", "Images", ":material/image:",
+               "Change part of a picture with a local image model")]
 ADMIN_PAGES = [("evaluation", "open_evaluation", ":material/monitoring:",
                 "Evaluation dashboard: measured accuracy, insights and reruns"),
                ("alerts", "open_alerts", ":material/notifications:",
@@ -632,7 +645,8 @@ def navigation_bar():
     tabs = [page for page in MAIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     icons = [page for page in ADMIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     with st.container(key="ip_nav"):
-        widths = [1.7] * len(tabs) + [max(6.78 - 1.7 * len(tabs), 0.5)] \
+        tab = 1.7 if len(tabs) < 4 else 1.45
+        widths = [tab] * len(tabs) + [max(6.78 - tab * len(tabs), 0.5)] \
             + [0.42] * len(icons) + [0.42, 1.3]
         columns = st.columns(widths, vertical_alignment="center")
         with columns[-2]:
@@ -717,6 +731,17 @@ if st.session_state.view == "dbchat":
     from src import dbchat_page
 
     dbchat_page.render(SETTINGS, CURRENT_USER)
+    st.stop()
+
+
+# =====================================================
+# IMAGES PAGE (edit part of a picture, local image model)
+# =====================================================
+
+if st.session_state.view == "images":
+    from src import images_page
+
+    images_page.render(SETTINGS, CURRENT_USER)
     st.stop()
 
 

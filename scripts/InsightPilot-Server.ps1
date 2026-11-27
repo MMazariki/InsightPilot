@@ -76,10 +76,33 @@ function Start-AlertsWorker {
     }
 }
 
+# The local image service for the Images page (imagegen/server.py), in its
+# own Python 3.12 environment. Only when installed (scripts\setup_imagegen.ps1);
+# it holds no GPU memory until the first edit.
+function Start-ImageService {
+    try {
+        $python = Join-Path $IPRoot '.venv-imagegen\Scripts\python.exe'
+        if (-not (Test-Path $python)) { return }
+        $running = Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -match '^python(w)?\.exe$' -and $_.CommandLine -and
+            $_.CommandLine -match 'imagegen\.server' }
+        if ($running) { return }
+        $env:HF_HOME = Join-Path $IPRoot 'models\huggingface'
+        Start-Process -FilePath $python -ArgumentList @('-m', 'imagegen.server') `
+            -WorkingDirectory $IPRoot -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $IPLogDir 'imagegen.out.log') `
+            -RedirectStandardError (Join-Path $IPLogDir 'imagegen.log') | Out-Null
+        Write-ServerLog 'Image service started.'
+    } catch {
+        Write-ServerLog "Image service could not start: $($_.Exception.Message)"
+    }
+}
+
 try {
     while (-not (Test-Path $IPStopFlag)) {
         Start-OllamaIfNeeded
         Start-AlertsWorker
+        Start-ImageService
 
         $out = Join-Path $IPLogDir 'app.out.log'
         $err = Join-Path $IPLogDir 'app.err.log'

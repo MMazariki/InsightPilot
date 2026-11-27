@@ -188,6 +188,74 @@ and a failed query's database error (the model then fixes its SQL).
 * This page was the separate DBChat project (`L:\projects\DBChat`); it now
   runs inside InsightPilot, with its sign-in, permissions and settings.
 
+## Editing pictures (Images)
+
+The **Images** tab (or <http://localhost:8501/?view=images>) changes part of
+a picture with a local image model on this PC's GPU. Pictures never leave the
+computer. Claude models cannot make images, so this uses open models.
+
+1. **Upload a picture** (PNG, JPG, WebP, BMP).
+2. **Paint a mask** over the part to change: brush, eraser, rectangle,
+   brush size, **Whole image** (the mask can cover everything), invert,
+   undo (Ctrl+Z) and clear.
+3. **Choose what goes there:**
+   * **Describe the change** in words ("a red vintage car"; describe the
+     result, in English). Model: `Lykon/dreamshaper-8-inpainting`. **How
+     much may change** (More options) keeps more of the original when lower.
+   * **Replace with another picture:** upload a second picture, then
+     **Blend it in (AI)** (Paint by Example: the model redraws the area to
+     look like your picture, matching light and perspective) or **Paste it
+     exactly** (your picture cut to the mask; fill the area or show it whole).
+4. **Quality, attempts and checking** (for model edits):
+   * **Quality:** *Fast* (Stable Diffusion 1.5 inpainting, about 15 s an
+     attempt) or *Best (slower)* (SDXL inpainting: sharper and follows the
+     description better; on a 6 GB GPU it runs partly from main memory, so
+     an attempt takes about 5-10 minutes here: 526 s measured at the default
+     1024 px and 40 steps). Best applies to described changes. In the same
+     test, Best's first attempt passed the checker with 9/10 and no halo,
+     where Fast needed three attempts to reach 8/10. A smaller working size
+     (768) was not reliably faster and looked worse.
+   * **Attempts** (default 3) and **Check each attempt** (on): a *maker-checker*
+     loop. After each attempt a local vision model (`qwen3.5:4b` in Ollama)
+     looks at the edited area and says whether the request was carried out
+     and how natural it looks (score 1-10, with the problems it sees). The
+     page redoes the edit with the next seed until an attempt is carried out
+     and scores 8 or more, or the attempts run out; then it keeps the best.
+     A complaint about halos or edges adds them to the next attempt's
+     negative prompt. Progress shows live. With checking off, every attempt
+     is made and you choose.
+5. **Generate.** The result shows before/after and the checker's verdict,
+   with **Download PNG**, **Try again** (new random seed), **Keep editing
+   this** (the result becomes the picture to edit), **All attempts** (each
+   with its verdict and **Use this one**) and earlier results. The same seed
+   repeats a result.
+
+Measured on this PC (RTX 3050, 6 GB): the checker told apart, correctly, all
+8 test attempts with and without the requested object, and scored results
+with a visible halo lower (7) than clean ones (9). A check takes about 9 s
+(the vision model is unloaded after each so the image model has the GPU).
+
+How it works: only the area around the mask is sent to the model, at its
+working size, and the result is blended back with a soft edge, so the rest
+of the picture stays exactly as it was. A 6 GB GPU cannot hold a chat model
+and an image model together, so Ollama's models are unloaded before each
+edit (they reload on the next question); the image model is released after
+10 idle minutes. The first edit loads the model (about a minute); later
+ones take about 10-40 s.
+
+* **Who:** users with the Images permission.
+* **Settings:** Admin → Images: models, steps, guidance, change strength,
+  avoid-list (negative prompt), working sizes, context around the mask,
+  soft edge, upload limit, unloading Ollama, timeout; default quality and
+  the best-quality model, its steps and working size; attempts, checking
+  on/off, the checker model, the passing score and its timeout.
+* **Install (once):** `.\scripts\setup_imagegen.ps1 -Models` in PowerShell
+  in the project folder: a separate Python 3.12 environment
+  (`.venv-imagegen`, PyTorch for CUDA 12.6) and the two models (about 7 GB
+  in `models\huggingface`). The InsightPilot server then starts the image
+  service (`imagegen/server.py`, `127.0.0.1:8610`); its log is
+  `logs\imagegen.log`.
+
 ## Charts in the Power BI report
 
 When you are signed in to the report on the right, every answered question

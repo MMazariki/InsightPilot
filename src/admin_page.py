@@ -547,6 +547,171 @@ def _dbchat_tab(c, secrets):
     return block, changes
 
 
+def _images_tab(c):
+    """The Images page's settings. Returns the block."""
+
+    from src import imagegen_client
+
+    st.caption("The Images page changes the masked part of a picture with local image "
+               "models on this PC's GPU (Stable Diffusion inpainting for described "
+               "changes, Paint by Example for a replacement picture). Pictures never "
+               "leave this computer. Who may open the page: Users and folder access → "
+               "the Images permission.")
+    found = imagegen_client.status(c["service_url"])
+    if found:
+        st.success(f"Image service running on {found.get('gpu') or 'the processor'}; "
+                   f"model in memory: {found.get('loaded') or 'none'}.",
+                   icon=":material/check_circle:")
+    elif imagegen_client.installed():
+        st.info("The image service is installed but not running; the Images page "
+                "starts it when needed.", icon=":material/power_off:")
+    else:
+        st.warning("The image service is not installed: run "
+                   "`.\\scripts\\setup_imagegen.ps1 -Models` in the project folder.",
+                   icon=":material/download:")
+
+    st.markdown("**Service and GPU**")
+    one, two, three = st.columns(3)
+    with one:
+        service_url = st.text_input("Image service address", value=c["service_url"],
+                                    key=_key("img_url"))
+        timeout = st.number_input("Timeout (seconds)", 30, 7200, int(c["timeout"]),
+                                  key=_key("img_timeout"),
+                                  help="The first edit also downloads and loads the model.")
+    with two:
+        ollama_url = st.text_input("Ollama address", value=c["ollama_url"],
+                                   key=_key("img_ollama"))
+        free_ollama = st.checkbox(
+            "Unload Ollama's models before each edit", value=c["free_ollama"],
+            key=_key("img_free"),
+            help="A 6 GB GPU cannot hold a chat model and an image model at once. "
+                 "Ollama loads its model again on the next question (a few seconds).")
+    with three:
+        max_upload = st.number_input("Largest upload (MB)", 1, 200, int(c["max_upload_mb"]),
+                                     key=_key("img_upload"))
+
+    st.markdown("**Describe the change**")
+    one, two, three = st.columns(3)
+    with one:
+        describe_model = st.text_input(
+            "Inpainting model (Hugging Face)", value=c["describe_model"],
+            key=_key("img_describe_model"),
+            help="Any diffusers inpainting model, e.g. Lykon/dreamshaper-8-inpainting or "
+                 "stable-diffusion-v1-5/stable-diffusion-inpainting. A new one is "
+                 "downloaded on first use.")
+        max_side = st.number_input(
+            "Working size (pixels, longer side)", 256, 1536, int(c["max_side"]), step=64,
+            key=_key("img_side"),
+            help="The masked area is worked on at this size, then fitted back. 512-768 "
+                 "suits these models; larger needs more GPU memory.")
+    with two:
+        steps = st.number_input("Steps", 1, 150, int(c["steps"]), key=_key("img_steps"),
+                                help="More steps: finer detail, slower.")
+        guidance = st.number_input("Prompt strength (guidance)", 0.0, 30.0,
+                                   float(c["guidance"]), step=0.5, key=_key("img_guidance"),
+                                   help="How closely the result follows the description.")
+    with three:
+        strength = st.number_input(
+            "Default change strength", 0.05, 1.0, float(c["strength"]), step=0.05,
+            key=_key("img_strength"),
+            help="1.0 replaces the masked area completely; lower keeps more of the "
+                 "original. Users can change it per edit.")
+    negative = st.text_input("Avoid (negative prompt)", value=c["negative_prompt"],
+                             key=_key("img_negative"))
+
+    st.markdown("**Best quality (described changes)**")
+    one, two, three = st.columns(3)
+    with one:
+        quality = st.radio("Default quality", app_settings.IMAGE_QUALITIES,
+                           index=app_settings.IMAGE_QUALITIES.index(c["quality"]),
+                           format_func={"fast": "Fast", "best": "Best (slower)"}.get,
+                           key=_key("img_quality"), horizontal=True,
+                           help="Users can switch per edit on the page.")
+        best_model = st.text_input(
+            "Best-quality model (Hugging Face)", value=c["best_model"],
+            key=_key("img_best_model"),
+            help="An SDXL inpainting model. On a GPU under 10 GB it runs partly from "
+                 "main memory (slower, same result).")
+    with two:
+        best_steps = st.number_input("Steps (best)", 1, 150, int(c["best_steps"]),
+                                     key=_key("img_best_steps"))
+    with three:
+        best_side = st.number_input("Working size (best)", 256, 1536, int(c["best_max_side"]),
+                                    step=64, key=_key("img_best_side"),
+                                    help="SDXL was trained at 1024.")
+
+    st.markdown("**Attempts and checking (maker-checker)**")
+    one, two, three = st.columns(3)
+    with one:
+        attempts = st.number_input(
+            "Attempts per edit", 1, 10, int(c["attempts"]), key=_key("img_attempts"),
+            help="Default on the page. Each attempt uses the next seed.")
+        checker = st.radio("Check each attempt", app_settings.IMAGE_CHECKERS,
+                           index=app_settings.IMAGE_CHECKERS.index(c["checker"]),
+                           format_func={"vision": "With a vision model", "off": "Off"}.get,
+                           key=_key("img_checker"), horizontal=True,
+                           help="Default on the page. Off: all attempts are made and "
+                                "shown to choose from.")
+    with two:
+        checker_model = st.text_input(
+            "Checker model (Ollama, with vision)", value=c["checker_model"],
+            key=_key("img_checker_model"),
+            help="Looks at each attempt and scores it. Must support images, e.g. "
+                 "qwen3.5:4b.")
+        installed = _ollama_models(ollama_url)
+        if installed is not None and checker_model not in installed \
+                and f"{checker_model}:latest" not in installed:
+            st.warning(f"{checker_model} is not installed: `ollama pull {checker_model}`.",
+                       icon=":material/download:")
+    with three:
+        pass_score = st.number_input(
+            "Passing score (1-10)", 1, 10, int(c["pass_score"]), key=_key("img_pass"),
+            help="An attempt passes when the checker says the request was carried out "
+                 "and scores it at least this. In a test, clean results scored 9, "
+                 "results with a visible halo 7, missing objects 2.")
+        checker_timeout = st.number_input("Checker timeout (seconds)", 10, 1800,
+                                          int(c["checker_timeout"]), key=_key("img_ctimeout"))
+
+    st.markdown("**Replace with another picture**")
+    one, two, three = st.columns(3)
+    with one:
+        reference_model = st.text_input("Model (Hugging Face)", value=c["reference_model"],
+                                        key=_key("img_reference_model"))
+    with two:
+        reference_steps = st.number_input("Steps ", 1, 150, int(c["reference_steps"]),
+                                          key=_key("img_reference_steps"))
+        reference_guidance = st.number_input("Guidance", 0.0, 30.0,
+                                             float(c["reference_guidance"]), step=0.5,
+                                             key=_key("img_reference_guidance"))
+    with three:
+        reference_side = st.number_input("Working size (pixels) ", 256, 1536,
+                                         int(c["reference_max_side"]), step=64,
+                                         key=_key("img_reference_side"),
+                                         help="Paint by Example was trained at 512.")
+
+    st.markdown("**Blending into the picture**")
+    one, two = st.columns(2)
+    with one:
+        padding = st.number_input(
+            "Context around the mask (pixels)", 0, 512, int(c["padding"]),
+            key=_key("img_padding"),
+            help="How much of the surroundings the model sees around a small mask.")
+    with two:
+        feather = st.number_input("Soft edge (pixels)", 0, 64, int(c["feather"]),
+                                  key=_key("img_feather"),
+                                  help="Blends the edited area into the rest. 0 = hard edge.")
+    return {"service_url": service_url, "ollama_url": ollama_url, "free_ollama": free_ollama,
+            "timeout": timeout, "max_upload_mb": max_upload,
+            "describe_model": describe_model, "steps": steps, "guidance": guidance,
+            "strength": strength, "negative_prompt": negative, "max_side": max_side,
+            "reference_model": reference_model, "reference_steps": reference_steps,
+            "reference_guidance": reference_guidance, "reference_max_side": reference_side,
+            "padding": padding, "feather": feather, "quality": quality,
+            "best_model": best_model, "best_steps": best_steps, "best_max_side": best_side,
+            "attempts": attempts, "checker": checker, "checker_model": checker_model,
+            "pass_score": pass_score, "checker_timeout": checker_timeout}
+
+
 def _ollama_models(base_url):
     try:
         return set(llm.list_ollama_models(base_url))
@@ -610,7 +775,7 @@ def render(agent_mode_in_use, voice_installed):
         st.success(notice, icon=":material/check_circle:")
 
     tabs = st.tabs(["Models", "Answer checks", "Power BI", "Interface",
-                    "Voice", "Documents", "DBChat", "Actions", "About"])
+                    "Voice", "Documents", "DBChat", "Images", "Actions", "About"])
 
     # ---------------------------------------------------------- Models
     with tabs[0]:
@@ -1043,13 +1208,17 @@ def render(agent_mode_in_use, voice_installed):
     with tabs[6]:
         dbchat, dbchat_secrets = _dbchat_tab(saved["dbchat"], secrets)
 
-    # --------------------------------------------------------- Actions
+    # ---------------------------------------------------------- Images
     with tabs[7]:
+        images = _images_tab(saved["images"])
+
+    # --------------------------------------------------------- Actions
+    with tabs[8]:
         actions, action_secrets = _actions_tab(saved["actions"], secrets)
     action_secrets = {**action_secrets, **dbchat_secrets}
 
     # ----------------------------------------------------------- About
-    with tabs[8]:
+    with tabs[9]:
         st.markdown(
             f"""
 * Settings file: `{app_settings.SETTINGS_FILE}`
@@ -1128,6 +1297,7 @@ def render(agent_mode_in_use, voice_installed):
             "read_aloud_rate": doc_rate,
         },
         "dbchat": dbchat,
+        "images": images,
         "actions": actions,
     }
     clean, errors = app_settings.validate(edited)

@@ -53,7 +53,8 @@ function Stop-IPServer {
             ($_.CommandLine -match 'InsightPilot-Server\.ps1') -or
             ($_.Name -match '^python(w)?\.exe$' -and
              ($_.CommandLine -match 'streamlit\s+run\s+src[/\\]main\.py' -or
-              $_.CommandLine -match 'alerts_worker\.py'))
+              $_.CommandLine -match 'alerts_worker\.py' -or
+              $_.CommandLine -match 'imagegen\.server'))
         )
     } | ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue

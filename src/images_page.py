@@ -1,0 +1,431 @@
+"""The Images page: change part of a picture with a local image model.
+
+Opened with the Images tab or ``?view=images``. Upload a picture, paint a
+mask over the part to change (it may cover the whole picture), then either
+describe the change in words or upload a second picture to put there. The
+work is done on this PC by the image service (``imagegen/server.py``,
+Stable Diffusion inpainting and Paint by Example) on the GPU; the pictures
+never leave the computer. Settings: Admin -> Images.
+"""
+
+import hashlib
+import io
+import time
+
+import streamlit as st
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from imagegen import regions
+from src import imagegen_client as service
+from src.mask_canvas import mask_canvas
+
+TYPES = ["png", "jpg", "jpeg", "webp", "bmp"]
+MAX_SIDE = 4096          # larger uploads are scaled down first
+MODES = ["Describe the change", "Replace with another picture"]
+METHODS = ["Blend it in (AI)", "Paste it exactly"]
+EXAMPLES = ["a red vintage car", "a calm blue sky with soft clouds",
+            "a wooden bookshelf full of books", "remove the object, plain background"]
+
+
+# ------------------------------------------------------------------ helpers
+
+def _open(upload, limit_mb):
+    """The uploaded picture, upright and at most MAX_SIDE, or an error text."""
+
+    if upload is None:
+        return None, ""
+    if upload.size > limit_mb * 2**20:
+        return None, f"{upload.name} is larger than {limit_mb} MB (Admin → Images)."
+    try:
+        image = Image.open(upload)
+        image = ImageOps.exif_transpose(image)
+        image.load()
+    except (UnidentifiedImageError, OSError):
+        return None, f"{upload.name} is not a picture this page can read."
+    if image.mode not in ("RGB", "RGBA", "L"):
+        image = image.convert("RGBA")
+    if image.mode == "RGBA":          # transparent parts become white
+        flat = Image.new("RGB", image.size, "white")
+        flat.paste(image, mask=image.getchannel("A"))
+        image = flat
+    image = image.convert("RGB")
+    if max(image.size) > MAX_SIDE:
+        image.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+    return image, ""
+
+
+def _png(image):
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _source():
+    """The picture being edited: an upload, or a result kept for editing."""
+
+    data = st.session_state.get("img_source")
+    if not data:
+        return None, None
+    return Image.open(io.BytesIO(data["png"])).convert("RGB"), data["id"]
+
+
+def _set_source(image, origin):
+    png = _png(image)
+    st.session_state.img_source = {"png": png, "id": hashlib.sha1(png).hexdigest()[:16],
+                                   "origin": origin}
+
+
+def _start_over():
+    for key in ("img_source", "img_results", "img_upload_id"):
+        st.session_state.pop(key, None)
+    st.session_state.img_upload_key = st.session_state.get("img_upload_key", 0) + 1
+
+
+def _keep_editing(index):
+    result = st.session_state.img_results[index]
+    _set_source(Image.open(io.BytesIO(result["png"])), "result")
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def _status(url):
+    return service.status(url)
+
+
+def _wait_for_service(url, seconds=90):
+    for _ in range(seconds):
+        found = service.status(url)
+        if found:
+            return found
+        time.sleep(1)
+    return None
+
+
+# --------------------------------------------------------------------- page
+
+def _service_panel(config):
+    """Shows the service state; returns its status dict (None if down)."""
+
+    found = _status(config["service_url"])
+    if found:
+        models = found.get("downloaded") or {}
+        missing = [m for m, ok in models.items() if not ok]
+        gpu = (f"{found['gpu']} · {found.get('gpu_free_mb', 0) / 1024:.1f} of "
+               f"{found.get('gpu_total_mb', 0) / 1024:.1f} GB free" if found.get("gpu")
+               else "no GPU found: running on the processor (very slow)")
+        st.caption(f":material/memory: Image service running · {gpu}"
+                   + (f" · first use downloads {', '.join(missing)}" if missing else ""))
+        return found
+    if not service.installed():
+        st.warning("The local image service is not installed yet. In PowerShell, "
+                   "in the project folder, run `.\\scripts\\setup_imagegen.ps1 -Models` "
+                   "(about 10 GB of downloads), then restart InsightPilot.",
+                   icon=":material/download:")
+        return None
+    one, two = st.columns([4, 1], vertical_alignment="center")
+    one.warning("The local image service is not running.", icon=":material/power_off:")
+    if two.button("Start it", key="img_start", icon=":material/play_arrow:", width="stretch"):
+        service.start(config["service_url"])
+        with st.spinner("Starting the image service..."):
+            found = _wait_for_service(config["service_url"])
+        _status.clear()
+        if not found:
+            st.error("The image service did not start. See logs\\imagegen.log.")
+        st.rerun()
+    return None
+
+
+def _result_panel(index, result, show_before=True):
+    before = Image.open(io.BytesIO(result["before"]))
+    after = Image.open(io.BytesIO(result["png"]))
+    if show_before:
+        left, right = st.columns(2)
+        left.image(before, caption="Before", width="stretch")
+        right.image(after, caption="After", width="stretch")
+    else:
+        st.image(after, width="stretch")
+    info = result.get("info") or {}
+    details = [result["label"]]
+    if info.get("seconds"):
+        details.append(f"{float(info['seconds']):.0f} s"
+                       + (f" (model loading {float(info['load_seconds']):.0f} s)"
+                          if float(info.get("load_seconds") or 0) > 1 else ""))
+    if info.get("seed"):
+        details.append(f"seed {info['seed']}")
+    st.caption(" · ".join(details))
+    if result.get("verdict"):
+        tries = len(result.get("attempts") or [])
+        if result.get("passed"):
+            st.success(f"Checker approved (attempt {result['chosen'] + 1} of {tries}): "
+                       + _verdict_text(result["verdict"]), icon=":material/verified:")
+        else:
+            st.warning(f"No attempt passed the check; showing the best of {tries}: "
+                       + _verdict_text(result["verdict"]), icon=":material/rule:")
+    if result.get("note"):
+        st.caption(":material/info: " + result["note"])
+    if info.get("flagged") in (True, "True"):
+        st.warning("The model's safety filter blanked this result. Try another "
+                   "description or seed.", icon=":material/block:")
+    one, two, three = st.columns(3)
+    one.download_button("Download PNG", result["png"], file_name=f"insightpilot-edit-{index + 1}.png",
+                        mime="image/png", key=f"img_dl_{index}", icon=":material/download:",
+                        width="stretch")
+    two.button("Keep editing this", key=f"img_keep_{index}", icon=":material/edit:",
+               on_click=_keep_editing, args=(index,), width="stretch",
+               help="Use this result as the picture to edit next (the mask starts empty).")
+    attempts = result.get("attempts") or []
+    if len(attempts) > 1 and show_before:
+        with st.expander(f"All {len(attempts)} attempts", icon=":material/grid_view:"):
+            columns = st.columns(min(len(attempts), 4))
+            for number, attempt in enumerate(attempts):
+                with columns[number % len(columns)]:
+                    st.image(attempt["png"], width="stretch")
+                    st.caption(f"Attempt {number + 1}"
+                               + (f" · {_verdict_text(attempt['verdict'])}"
+                                  if attempt["verdict"] else ""))
+                    st.button("Chosen" if number == result["chosen"] else "Use this one",
+                              key=f"img_choose_{index}_{number}",
+                              disabled=number == result["chosen"], width="stretch",
+                              on_click=_choose, args=(index, number))
+    return three
+
+
+def _verdict_text(verdict):
+    if not verdict:
+        return ""
+    text = (("✓ done" if verdict["done"] else "✗ not done")
+            + f" · score {verdict['score']}/10 · realism {verdict['realistic']}/10")
+    return text + (f" · {verdict['problems']}" if verdict.get("problems") else "")
+
+
+def _choose(index, attempt):
+    """"Use this one" under an attempt: it becomes the result."""
+
+    result = st.session_state.img_results[index]
+    chosen = result["attempts"][attempt]
+    result.update(chosen=attempt, png=chosen["png"], info=chosen["info"],
+                  verdict=chosen["verdict"])
+
+
+def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
+              quality, attempts, check, live):
+    """Make the edit: up to ``attempts`` tries; with ``check``, the checker
+    judges each and the loop stops at the first that passes. Returns the
+    result dict (all attempts kept) or raises ImageServiceError."""
+
+    from src import image_judge
+
+    if mode == MODES[1] and method == METHODS[1]:
+        started = time.time()
+        result = regions.paste_reference(image, example, mask, fit=fit,
+                                         feather=config["feather"])
+        png = _png(result)
+        info = {"seconds": round(time.time() - started, 1)}
+        return {"png": png, "info": info, "label": "Pasted exactly", "verdict": None,
+                "attempts": [{"png": png, "info": info, "verdict": None}], "chosen": 0}
+    if not _status(config["service_url"]):
+        if not service.start(config["service_url"]) or \
+                not _wait_for_service(config["service_url"]):
+            raise service.ImageServiceError("The image service is not running.")
+        _status.clear()
+    if config["free_ollama"]:
+        service.free_ollama(config["ollama_url"])
+
+    describe = mode == MODES[0]
+    request = f"“{prompt}”" if describe else "something like the reference picture"
+    negative = config["negative_prompt"]
+    tries, note = [], ""
+    for number in range(1, attempts + 1):
+        live.update(label=f"Attempt {number} of {attempts}: painting...")
+        attempt_seed = None if seed is None else seed + number - 1
+        if describe:
+            picture, info = service.describe(config, image, mask, prompt, attempt_seed,
+                                             quality=quality, negative=negative)
+        else:
+            picture, info = service.reference(config, image, mask, example, attempt_seed)
+        verdict = None
+        if check:
+            live.update(label=f"Attempt {number} of {attempts}: checking...")
+            try:
+                verdict = image_judge.judge(config, picture, mask, request,
+                                            None if describe else example)
+            except image_judge.JudgeError as exc:
+                note, check = f"{exc} The remaining attempts were not checked.", False
+        tries.append({"png": _png(picture), "info": info, "verdict": verdict})
+        with live:
+            thumb, text = st.columns([1, 3], vertical_alignment="center")
+            thumb.image(image_judge.view(picture, mask), width=120)
+            text.markdown(f"**Attempt {number}** · {float(info.get('seconds') or 0):.0f} s"
+                          + (f"  \n{_verdict_text(verdict)}" if verdict else ""))
+        if verdict and image_judge.passed(verdict, config["pass_score"]):
+            break
+        negative = image_judge.next_negative(negative, verdict)
+    judged = [i for i, t in enumerate(tries) if t["verdict"]]
+    chosen = max(judged, key=lambda i: image_judge.rank(tries[i]["verdict"])) if judged else 0
+    best = tries[chosen]
+    passed = bool(best["verdict"]) and image_judge.passed(best["verdict"], config["pass_score"])
+    label = (request if describe else "Replaced with your picture (AI blend)") + \
+        (" · best quality" if describe and quality == "best" else "")
+    return {"png": best["png"], "info": best["info"], "verdict": best["verdict"],
+            "label": label, "attempts": tries, "chosen": chosen, "note": note,
+            "checked": bool(judged), "passed": passed}
+
+
+def render(settings, user):
+    from src import settings as app_settings
+
+    config = {**app_settings.DEFAULTS["images"], **settings["images"]}
+    st.session_state.setdefault("img_results", [])
+    upload_key = st.session_state.setdefault("img_upload_key", 0)
+
+    title, restart = st.columns([5.8, 1], vertical_alignment="bottom")
+    with title:
+        st.html('<div class="ip-card-title" style="font-size:1.25rem">Edit a picture</div>'
+                '<div class="ip-card-sub">Paint over the part to change, then describe the '
+                'change or give a picture to put there. Runs on this PC: pictures are not '
+                'sent anywhere.</div>')
+    with restart:
+        st.button("Start over", key="img_start_over", icon=":material/restart_alt:",
+                  on_click=_start_over, width="stretch",
+                  disabled=not st.session_state.get("img_source"))
+    status = _service_panel(config)
+
+    picture_column, change_column = st.columns([3, 2], gap="medium")
+
+    # ----------------------------------------------------------- picture
+    with picture_column, st.container(border=True, key="img_picture_card"):
+        st.html('<div class="ip-card-title">1 · Picture and mask</div>')
+        upload = st.file_uploader("Picture to edit", type=TYPES, key=f"img_upload_{upload_key}",
+                                  help=f"PNG, JPG, WebP or BMP, up to {config['max_upload_mb']} MB.")
+        if upload is not None and st.session_state.get("img_upload_id") != upload.file_id:
+            image, problem = _open(upload, config["max_upload_mb"])
+            if problem:
+                st.error(problem, icon=":material/error:")
+            else:
+                st.session_state.img_upload_id = upload.file_id
+                _set_source(image, "upload")
+        image, image_id = _source()
+        mask = None
+        if image is None:
+            st.info("Upload a picture to start.", icon=":material/add_photo_alternate:")
+        else:
+            if st.session_state.img_source.get("origin") == "result":
+                st.caption(":material/edit: Editing your last result. Upload another "
+                           "picture or use Start over to begin again.")
+            mask = mask_canvas(image, key="img_mask", image_id=image_id)
+            share = regions.coverage(mask) if mask is not None else 0
+            st.caption(f"{image.size[0]} × {image.size[1]} px · "
+                       + (f"mask covers {share:.0%} of the picture" if mask is not None
+                          else "nothing painted yet"))
+
+    # ------------------------------------------------------------ change
+    with change_column, st.container(border=True, key="img_change_card"):
+        st.html('<div class="ip-card-title">2 · What goes in the masked area</div>')
+        mode = st.radio("Change", MODES, key="img_mode", horizontal=True,
+                        label_visibility="collapsed")
+        prompt, example, method, fit = "", None, METHODS[0], "cover"
+        if mode == MODES[0]:
+            prompt = st.text_area(
+                "Describe what should be there", key="img_prompt", height=110,
+                placeholder="e.g. " + EXAMPLES[0],
+                help="Describe the result, not the instruction: 'a red vintage car' works "
+                     "better than 'change it to a car'. English works best.").strip()
+            st.caption("Ideas: " + " · ".join(f"*{e}*" for e in EXAMPLES[1:]))
+        else:
+            reference_upload = st.file_uploader("Picture to put in the masked area", type=TYPES,
+                                                key=f"img_reference_{upload_key}")
+            example, problem = _open(reference_upload, config["max_upload_mb"])
+            if problem:
+                st.error(problem, icon=":material/error:")
+            if example is not None:
+                st.image(example, width=160)
+            method = st.radio("How", METHODS, key="img_method", horizontal=True,
+                              help="Blend it in: the model redraws the area to look like "
+                                   "your picture, matching light and perspective. Paste it "
+                                   "exactly: your picture as it is, cut to the mask.")
+            if method == METHODS[1]:
+                fit = {"Fill the area (crop)": "cover", "Show the whole picture": "contain"}[
+                    st.radio("Fit", ["Fill the area (crop)", "Show the whole picture"],
+                             key="img_fit", horizontal=True)]
+        quality = config["quality"]
+        if mode == MODES[0]:
+            quality = {"Fast": "fast", "Best (slower)": "best"}[st.radio(
+                "Quality", ["Fast", "Best (slower)"], key="img_quality", horizontal=True,
+                index=1 if config["quality"] == "best" else 0,
+                help="Fast: Stable Diffusion 1.5 inpainting, about 15 s. Best: SDXL "
+                     "inpainting, sharper and follows the description better; on this "
+                     "GPU it runs partly from main memory, so each attempt takes "
+                     "minutes.")]
+        auto = not (mode == MODES[1] and method == METHODS[1])
+        if auto:
+            one, two = st.columns(2)
+            attempts = one.number_input(
+                "Attempts", 1, 10, int(config["attempts"]), key="img_attempts",
+                help="How many times to try. With the checker on, it stops at the first "
+                     "attempt that passes; every attempt is kept to choose from.")
+            check = two.toggle(
+                "Check each attempt", value=config["checker"] == "vision", key="img_check",
+                help=f"A local vision model ({config['checker_model']}) looks at each "
+                     "attempt and scores it; the page redoes the edit until one scores "
+                     f"{config['pass_score']}/10 or more.")
+        else:
+            attempts, check = 1, False
+        with st.expander("More options", icon=":material/tune:"):
+            seed_text = st.text_input("Seed (empty = random)", key="img_seed",
+                                      help="The same seed, picture, mask and description "
+                                           "give the same result. Later attempts use the "
+                                           "next seeds.")
+            if mode == MODES[0]:
+                config["strength"] = st.slider(
+                    "How much may change", 0.3, 1.0, float(config["strength"]), 0.05,
+                    key="img_strength",
+                    help="1.0 (default) draws new content in the area. Lower keeps more "
+                         "of the original shapes and colours, but new objects often do "
+                         "not appear below about 0.9.")
+        seed = int(seed_text) if seed_text.strip().isdigit() else None
+
+        needs_service = not (mode == MODES[1] and method == METHODS[1])
+        ready = image is not None and mask is not None and (
+            bool(prompt) if mode == MODES[0] else example is not None)
+        if image is not None and mask is None:
+            st.caption(":material/brush: Paint the area to change on the picture.")
+        go = st.button("Generate" if needs_service else "Paste", key="img_generate",
+                       type="primary", icon=":material/auto_awesome:", width="stretch",
+                       disabled=not ready or (needs_service and status is None
+                                              and not service.installed()))
+        # "Try again" under the result: the same request with a new seed (its
+        # click clears the seed box before this run).
+        go = go or bool(st.session_state.get("img_again"))
+        if needs_service:
+            st.caption("The first edit loads the model (and downloads it once). "
+                       + ("Best quality takes minutes per attempt on this GPU."
+                          if quality == "best" and mode == MODES[0]
+                          else "Each attempt then takes about 15-40 s.")
+                       + (" Checking adds about 10 s per attempt." if check else ""))
+        if go and ready:
+            live = st.status("Starting...", expanded=True)
+            try:
+                result = _generate(config, image, mask, mode, prompt, example, method, fit,
+                                   seed, quality, int(attempts), check, live)
+                result.update(before=_png(image), mode=mode)
+                st.session_state.img_results.insert(0, result)
+                live.update(label=f"Done: {len(result['attempts'])} attempt(s)",
+                            state="complete", expanded=False)
+            except service.ImageServiceError as exc:
+                live.update(label="Stopped", state="error")
+                st.error(str(exc), icon=":material/error:")
+
+    # ----------------------------------------------------------- results
+    results = st.session_state.img_results
+    if results:
+        with st.container(border=True, key="img_result_card"):
+            st.html('<div class="ip-card-title">Result</div>')
+            third = _result_panel(0, results[0])
+            third.button("Try again", key="img_again", icon=":material/refresh:",
+                         width="stretch", disabled=not ready,
+                         help="Same picture, mask and request with a new random seed.",
+                         on_click=lambda: st.session_state.update(img_seed=""))
+            if len(results) > 1:
+                with st.expander(f"Earlier results ({len(results) - 1})",
+                                 icon=":material/history:"):
+                    for index, earlier in enumerate(results[1:6], start=1):
+                        _result_panel(index, earlier, show_before=False)

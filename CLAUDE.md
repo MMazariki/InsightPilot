@@ -6,16 +6,25 @@ read it before changing anything after a crash or a fresh start.
 
 ## What this is
 
-Streamlit app (`src/main.py`) on Windows. Three main pages after sign-in, as
+Streamlit app (`src/main.py`) on Windows. Four main pages after sign-in, as
 equal tabs: **Sales data (Power BI)** (plain-language questions → local
 Ollama models plan a JSON query → read-only DAX → Power BI REST API, chart
 pushed into an embedded report), **Documents** (questions answered from
-PDFs per folder, with citations) and **DBChat** (`src/dbchat_page.py`,
+PDFs per folder, with citations), **DBChat** (`src/dbchat_page.py`,
 `src/dbchat/`: a tool-calling Ollama model queries a SQL database, default
 PostgreSQL `shop`, through the read-only MCP server
 `src/dbchat/mcp_server`; settings `settings["dbchat"]`, Admin → DBChat,
-permission `dbchat`). English and Arabic, typed or spoken (local
-whisper.cpp; DBChat is typed only).
+permission `dbchat`) and **Images** (`src/images_page.py`: paint a mask
+with `src/mask_canvas.py`, then describe the change or give a picture;
+done by the local image service `imagegen/server.py` in its own Python
+3.12 env `.venv-imagegen` on 127.0.0.1:8610, diffusers on the GPU;
+settings `settings["images"]`, permission `images`). English and Arabic,
+typed or spoken (local whisper.cpp; DBChat and Images are typed only).
+
+The image service cannot run in `.venv` (Python 3.15 has no CUDA PyTorch):
+install with `scripts\setup_imagegen.ps1`; it gets PyTorch from the CUDA
+12.6 index (driver 560; the default index gives a CPU-only build).
+`imagegen/regions.py` is Pillow-only and shared by both environments.
 
 ## Resume after a crash
 

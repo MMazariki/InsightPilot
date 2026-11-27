@@ -1,0 +1,13 @@
+# The local image service (imagegen/server.py) runs in its own Python 3.12
+# environment, .venv-imagegen: PyTorch with CUDA has no build for the app's
+# Python 3.15 yet. Installed by scripts\setup_imagegen.ps1, which installs
+# PyTorch first from PyTorch's CUDA 12.6 index (driver 560 supports up to
+# CUDA 12.6; the default index only has CPU builds).
+diffusers>=0.32
+transformers>=4.45
+accelerate
+safetensors
+pillow
+fastapi
+uvicorn
+python-multipart

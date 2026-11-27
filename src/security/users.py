@@ -41,6 +41,7 @@ PERMISSIONS = {
     "power_bi": "Ask Power BI questions (the main chat and report)",
     "documents": "Use the Documents page (only the folders assigned below)",
     "dbchat": "Use the DBChat page (questions about the SQL database, read-only)",
+    "images": "Use the Images page (edit pictures with a local image model)",
     "actions": "Email, reminders and exports from the chat",
     "evaluation": "Evaluation dashboard",
     "admin_settings": "Admin settings page (models, checks, Power BI, actions)",

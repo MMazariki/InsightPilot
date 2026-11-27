@@ -28,6 +28,7 @@ SHORT_LABELS = {
     "power_bi": "Power BI",
     "documents": "Documents",
     "dbchat": "DBChat",
+    "images": "Images",
     "actions": "Actions",
     "evaluation": "Evaluation",
     "admin_settings": "Admin page",

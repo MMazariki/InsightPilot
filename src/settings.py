@@ -192,6 +192,45 @@ DEFAULTS = {
             "How many orders per status?",
         ],
     },
+    # Images page: edit the masked part of a picture with local diffusion
+    # models (imagegen/server.py, its own Python 3.12 environment).
+    "images": {
+        "service_url": "http://127.0.0.1:8610",
+        "ollama_url": "http://localhost:11434",
+        # Unload Ollama's models first: both do not fit a 6 GB GPU at once.
+        "free_ollama": True,
+        "timeout": 1800,         # a best-quality (SDXL) attempt takes 5-10 min here
+        "max_upload_mb": 20,
+        # Describe the change (inpainting)
+        "describe_model": "Lykon/dreamshaper-8-inpainting",
+        "steps": 30,
+        "guidance": 7.5,
+        "strength": 1.0,
+        "negative_prompt": "blurry, low quality, distorted, deformed, watermark, text",
+        "max_side": 640,
+        # Quality: "fast" uses describe_model; "best" uses best_model (SDXL,
+        # partly in main memory on a 6 GB GPU, so several times slower).
+        "quality": "fast",
+        "best_model": "diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
+        "best_steps": 40,
+        "best_max_side": 1024,
+        # Maker-checker: up to `attempts` tries; with the checker on, a local
+        # vision model judges each and the page stops at the first that
+        # scores pass_score or more (src/image_judge.py).
+        "attempts": 3,
+        "checker": "vision",
+        "checker_model": "qwen3.5:4b",
+        "pass_score": 8,
+        "checker_timeout": 300,
+        # Replace with another picture (Paint by Example)
+        "reference_model": "Fantasy-Studio/Paint-by-Example",
+        "reference_steps": 40,
+        "reference_guidance": 5.0,
+        "reference_max_side": 512,
+        # Blending into the original
+        "padding": 48,
+        "feather": 8,
+    },
     # Actions on an answer (email, Teams, To Do, export), each one only after
     # the user approves the exact draft: docs/AGENT_ACTIONS_PLAN.md.
     "actions": {
@@ -265,6 +304,17 @@ LIMITS = {
     "rows_for_model": (1, 500),
     "max_rows": (1, 10000),
     "query_timeout": (1, 600),
+    "image_timeout": (30, 7200),
+    "max_upload_mb": (1, 200),
+    "image_steps": (1, 150),
+    "image_guidance": (0.0, 30.0),
+    "image_strength": (0.05, 1.0),
+    "image_side": (256, 1536),
+    "image_padding": (0, 512),
+    "image_feather": (0, 64),
+    "image_attempts": (1, 10),
+    "pass_score": (1, 10),
+    "checker_timeout": (10, 1800),
 }
 
 SECRET_NAMES = ("planner_api_key", "verifier_api_key", "teams_webhook_url",
@@ -486,6 +536,7 @@ def validate(raw):
         clean["documents"]["overlap_chars"] = base["overlap_chars"]
 
     clean["dbchat"] = _clean_dbchat(raw.get("dbchat"), errors)
+    clean["images"] = _clean_images(raw.get("images"), errors)
     clean["actions"] = _clean_actions(raw.get("actions"), errors)
     return clean, errors
 
@@ -615,8 +666,50 @@ def _clean_dbchat(raw, errors):
     return clean
 
 
+IMAGE_QUALITIES = ("fast", "best")
+IMAGE_CHECKERS = ("vision", "off")
+
+
+def _clean_images(raw, errors):
+    raw = raw if isinstance(raw, dict) else {}
+    base = DEFAULTS["images"]
+    clean = copy.deepcopy(base)
+    for name in ("service_url", "ollama_url", "describe_model", "reference_model",
+                 "best_model", "checker_model"):
+        clean[name] = _text(raw.get(name, base[name])) or base[name]
+    clean["negative_prompt"] = _text(raw.get("negative_prompt", base["negative_prompt"]))
+    clean["free_ollama"] = bool(raw.get("free_ollama", base["free_ollama"]))
+    for name, choices in (("quality", IMAGE_QUALITIES), ("checker", IMAGE_CHECKERS)):
+        value = _text(raw.get(name, base[name])).lower()
+        if value not in choices:
+            errors.append(f"Images: {name} must be one of {', '.join(choices)}.")
+            value = base[name]
+        clean[name] = value
+    labels = {"timeout": ("Timeout", int, "image_timeout"),
+              "max_upload_mb": ("Largest upload", int, "max_upload_mb"),
+              "steps": ("Steps", int, "image_steps"),
+              "guidance": ("Prompt strength", float, "image_guidance"),
+              "strength": ("Change strength", float, "image_strength"),
+              "max_side": ("Working size", int, "image_side"),
+              "reference_steps": ("Steps (replace)", int, "image_steps"),
+              "reference_guidance": ("Guidance (replace)", float, "image_guidance"),
+              "reference_max_side": ("Working size (replace)", int, "image_side"),
+              "padding": ("Context around the mask", int, "image_padding"),
+              "feather": ("Soft edge", int, "image_feather"),
+              "best_steps": ("Steps (best quality)", int, "image_steps"),
+              "best_max_side": ("Working size (best quality)", int, "image_side"),
+              "attempts": ("Attempts per edit", int, "image_attempts"),
+              "pass_score": ("Passing score", int, "pass_score"),
+              "checker_timeout": ("Checker timeout", int, "checker_timeout")}
+    for name, (label, kind, limit) in labels.items():
+        value = _number(raw.get(name, base[name]), limit, kind, False, errors,
+                        f"Images: {label}")
+        clean[name] = base[name] if value is None else value
+    return clean
+
+
 # Settings that are not part of the measured Power BI assistant.
-UNMEASURED_BLOCKS = ("documents", "actions", "dbchat")
+UNMEASURED_BLOCKS = ("documents", "actions", "dbchat", "images")
 
 
 def is_default(settings):
