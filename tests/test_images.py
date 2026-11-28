@@ -216,29 +216,62 @@ def test_free_ollama_unloads_every_loaded_model(monkeypatch):
 
 # ---------------------------------------------------------------- checker
 
-def test_judge_reads_the_verdict_and_frees_the_gpu(monkeypatch):
+def _judge_with(monkeypatch, *answers):
     from src import image_judge
 
-    sent = {}
+    sent = []
+    replies = list(answers)
 
     def post(url, json=None, timeout=None):
-        sent.update(url=url, payload=json)
-        return FakeResponse(payload={"message": {"content": (
-            '{"done": true, "realistic": "8", "score": 9.4, '
-            '"problems": ["slight halo", "soft shadow"]}')}})
+        sent.append({"url": url, "payload": json})
+        return FakeResponse(payload={"message": {"content": replies.pop(0)}})
 
     monkeypatch.setattr(image_judge.requests, "post", post)
+    return sent
+
+
+CLEAN = ('{"problems": [], "done": true, "extra_objects": false, "halo": false, '
+         '"distorted": false, "score": 9}')
+
+
+def test_judge_asks_about_defects_and_frees_the_gpu(monkeypatch):
+    from src import image_judge
+
+    sent = _judge_with(monkeypatch, (
+        '{"problems": ["a rope on the floor", "soft shadow"], "done": "true", '
+        '"extra_objects": "true", "halo": false, "distorted": false, "score": 9.4}'))
     config = app_settings.defaults()["images"]
     verdict = image_judge.judge(config, picture(), mask_with((100, 100, 150, 150)),
-                                "“a plant”", reference=picture())
-    assert verdict["done"] and verdict["score"] == 9 and verdict["realistic"] == 8
-    assert verdict["problems"] == "slight halo; soft shadow"
-    payload = sent["payload"]
-    assert sent["url"].endswith("/api/chat") and payload["model"] == "qwen3.5:4b"
+                                "“a plant”", reference=picture(), original=picture())
+    assert verdict["done"] and verdict["extra_objects"] and verdict["score"] == 9
+    assert verdict["problems"] == "a rope on the floor; soft shadow"
+    # A defect in the close-up: no second look, and it does not pass.
+    assert len(sent) == 1 and verdict["views"] == 1
+    assert not image_judge.passed(verdict, 8)
+    payload = sent[0]["payload"]
+    assert sent[0]["url"].endswith("/api/chat") and payload["model"] == "qwen3.5:4b"
     assert payload["keep_alive"] == 0 and payload["format"] == "json"
     message = payload["messages"][0]
-    assert len(message["images"]) == 2 and "“a plant”" in message["content"]
-    assert "reference" in message["content"]
+    # Original, edited and reference pictures.
+    assert len(message["images"]) == 3 and "“a plant”" in message["content"]
+    assert "reference" in message["content"] and "extra_objects" in message["content"]
+
+
+def test_a_clean_close_up_gets_a_second_look_at_the_whole_picture(monkeypatch):
+    from src import image_judge
+
+    config = app_settings.defaults()["images"]
+    sent = _judge_with(monkeypatch, CLEAN, CLEAN.replace('"halo": false', '"halo": true'))
+    verdict = image_judge.judge(config, picture(), mask_with((100, 100, 150, 150)), "x")
+    assert len(sent) == 2 and verdict["views"] == 2 and verdict["halo"]
+    assert not image_judge.passed(verdict, 8)
+    sent = _judge_with(monkeypatch, CLEAN, CLEAN.replace('"score": 9', '"score": 6'))
+    verdict = image_judge.judge(config, picture(), mask_with((100, 100, 150, 150)), "x")
+    assert not image_judge.passed(verdict, 8) and image_judge.passed(verdict, 6)
+    # A mask over most of the picture: the close-up already is the whole picture.
+    sent = _judge_with(monkeypatch, CLEAN)
+    verdict = image_judge.judge(config, picture(), mask_with((0, 0, 399, 299)), "x")
+    assert len(sent) == 1 and image_judge.passed(verdict, 8)
 
 
 def test_judge_failure_is_reported(monkeypatch):
@@ -246,7 +279,7 @@ def test_judge_failure_is_reported(monkeypatch):
 
     monkeypatch.setattr(image_judge.requests, "post", lambda *a, **k: FakeResponse(
         payload={"message": {"content": "not json"}}))
-    with pytest.raises(image_judge.JudgeError, match="did not answer"):
+    with pytest.raises(image_judge.JudgeError, match="no verdict"):
         image_judge.judge(app_settings.defaults()["images"], picture(),
                           mask_with((1, 1, 50, 50)), "x")
 
@@ -254,15 +287,22 @@ def test_judge_failure_is_reported(monkeypatch):
 def test_pass_rule_ranking_and_feedback():
     from src import image_judge
 
-    good = {"done": True, "score": 9, "realistic": 9, "problems": ""}
-    halo = {"done": True, "score": 7, "realistic": 6, "problems": "Halo around the plant"}
-    missing = {"done": False, "score": 9, "realistic": 9, "problems": ""}
+    good = {"done": True, "score": 9, "problems": ""}
+    halo = {"done": True, "score": 9, "halo": True, "problems": ""}
+    stray = {"done": True, "score": 9, "extra_objects": True, "halo": True,
+             "problems": "a disc"}
+    missing = {"done": False, "score": 9, "problems": ""}
     assert image_judge.passed(good, 8) and not image_judge.passed(halo, 8)
     assert not image_judge.passed(missing, 8)          # a high score alone is not enough
     assert max([missing, halo, good], key=image_judge.rank) is good
-    assert max([missing, halo], key=image_judge.rank) is halo
+    assert max([stray, halo], key=image_judge.rank) is halo   # fewer defects first
+    assert max([missing, stray], key=image_judge.rank) is stray
     assert "halo" in image_judge.next_negative("blurry", halo).lower()
+    negative = image_judge.next_negative("blurry", stray)
+    assert "rope" in negative and "halo" in negative
     assert image_judge.next_negative("blurry", good) == "blurry"
+    # Older verdicts with only a free-text complaint still feed back a halo.
+    assert "halo" in image_judge.next_negative("", {"problems": "a glowing ring"}).lower()
 
 
 def test_checker_sees_the_area_around_the_mask():
@@ -350,7 +390,7 @@ def images_app(tmp_path, monkeypatch):
         return Image.new("RGB", image.size, (shade, shade, shade)), {
             "seed": str(10 + len(state["calls"])), "seconds": "2.0"}
 
-    def judge(config, result, mask, request, reference=None):
+    def judge(config, result, mask, request, reference=None, original=None):
         state["judged"].append(request)
         return state["verdicts"].pop(0)
 
@@ -400,10 +440,10 @@ def test_page_describes_a_change_and_keeps_the_result(images_app):
     assert app.session_state.img_source["origin"] == "result"
 
 
-VERDICT_GOOD = {"done": True, "realistic": 9, "score": 9, "problems": "", "seconds": 1.0}
-VERDICT_HALO = {"done": True, "realistic": 6, "score": 7, "problems": "halo around the edges",
+VERDICT_GOOD = {"done": True, "score": 9, "problems": "", "seconds": 1.0}
+VERDICT_HALO = {"done": True, "halo": True, "score": 7, "problems": "halo around the edges",
                 "seconds": 1.0}
-VERDICT_MISSING = {"done": False, "realistic": 5, "score": 2, "problems": "not present",
+VERDICT_MISSING = {"done": False, "score": 2, "problems": "not present",
                    "seconds": 1.0}
 
 
@@ -417,31 +457,98 @@ def _ready_page(images_app, prompt="a plant"):
     return app, state
 
 
+VERDICT_LOW = {"done": True, "score": 6, "problems": "looks fake", "seconds": 1.0}
+
+
 def test_checker_redoes_until_an_attempt_passes(images_app):
     app, state = _ready_page(images_app)
     state["verdicts"] = [VERDICT_MISSING, VERDICT_HALO, VERDICT_GOOD]
     app.text_input(key="img_seed").set_value("100")
     app.button(key="img_generate").click().run()
     assert not app.exception
-    # Three attempts on consecutive seeds; the third passed and is chosen.
+    # Three tries on consecutive seeds. The first missed the request: thrown
+    # away, not an attempt. The halo one (7/10) is kept; the third passed.
     assert [c[1] for c in state["calls"]] == [100, 101, 102]
     result = app.session_state.img_results[0]
-    assert len(result["attempts"]) == 3 and result["chosen"] == 2 and result["passed"]
-    # The halo complaint added artefact words to the next attempt's negative prompt.
+    assert len(result["attempts"]) == 2 and result["chosen"] == 1 and result["passed"]
+    assert result["discarded"] == 1 and result["tries"] == 3
+    assert [a["try"] for a in result["attempts"]] == [2, 3]
+    # The halo complaint added artefact words to the next try's negative prompt.
     assert "halo" not in state["negatives"][1] and "halo" in state["negatives"][2]
-    # Any attempt can be chosen instead.
-    app.button(key="img_choose_0_1").click().run()
+    # The kept attempt can be chosen instead; the thrown-away one is not offered.
+    assert "img_choose_0_2" not in {b.key for b in app.button}
+    app.button(key="img_choose_0_0").click().run()
     result = app.session_state.img_results[0]
-    assert result["chosen"] == 1 and result["png"] == result["attempts"][1]["png"]
+    assert result["chosen"] == 0 and result["png"] == result["attempts"][0]["png"]
 
 
-def test_when_nothing_passes_the_best_attempt_is_kept(images_app):
+def test_tries_below_the_lowest_score_never_count(images_app):
     app, state = _ready_page(images_app)
-    state["verdicts"] = [VERDICT_MISSING, VERDICT_HALO, VERDICT_MISSING]
+    # Two attempts wanted, none passes: low and missing tries do not use up
+    # the attempts, so it goes on until two tries scored 7 or more.
+    state["verdicts"] = [VERDICT_LOW, VERDICT_HALO, VERDICT_MISSING, VERDICT_LOW,
+                         {**VERDICT_HALO, "score": 8}]
+    app.number_input(key="img_attempts").set_value(2)
     app.button(key="img_generate").click().run()
+    assert not app.exception
     result = app.session_state.img_results[0]
-    assert len(state["calls"]) == 3 and result["chosen"] == 1 and not result["passed"]
+    assert len(state["calls"]) == 5 and len(result["attempts"]) == 2
+    assert all(a["verdict"]["score"] >= 7 for a in result["attempts"])
+    assert result["discarded"] == 3 and not result["passed"]
     assert any("No attempt passed" in w.value for w in app.warning)
+    assert any("3 of 5 tries" in c.value for c in app.caption)
+
+
+class _Live:
+    def update(self, **_):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _generate_directly(monkeypatch, verdicts, **overrides):
+    from src import image_judge, images_page
+
+    calls = []
+    monkeypatch.setattr(images_page, "_status", lambda url: {"device": "cuda"})
+    monkeypatch.setattr(images_page.service, "free_ollama", lambda url: None)
+    monkeypatch.setattr(images_page.service, "describe", lambda config, image, mask, prompt,
+                        seed=None, quality=None, negative=None: (
+                            calls.append(seed) or picture(), {"seconds": "1"}))
+    replies = list(verdicts)
+
+    def judge(*a, **k):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(image_judge, "judge", judge)
+    config = {**app_settings.defaults()["images"], **overrides}
+    run = lambda: images_page._generate(  # noqa: E731
+        config, picture(), mask_with((100, 100, 200, 200)), images_page.MODES[0], "a plant",
+        None, None, "cover", 1, "fast", int(config["attempts"]), True, _Live())
+    return run, calls
+
+
+def test_when_no_try_is_good_enough_there_is_no_result(monkeypatch):
+    from src import images_page
+
+    run, calls = _generate_directly(monkeypatch, [VERDICT_LOW, VERDICT_MISSING, VERDICT_LOW],
+                                    max_tries=3, attempts=2)
+    with pytest.raises(images_page.NotGoodEnough, match="None of the 3 tries"):
+        run()
+    assert calls == [1, 2, 3]                       # stopped at the cap
+
+
+def test_the_lowest_score_kept_is_a_setting(monkeypatch):
+    run, calls = _generate_directly(monkeypatch, [VERDICT_LOW], min_score=6, attempts=1)
+    result = run()
+    assert len(result["attempts"]) == 1 and result["discarded"] == 0
 
 
 def test_without_the_checker_every_attempt_is_made(images_app):
@@ -506,8 +613,9 @@ def test_several_results_are_offered_to_pick_from(images_app):
     app.button(key="img_generate").click().run()
     assert not app.exception
     result = app.session_state.img_results[0]
-    assert len(state["calls"]) == 4
-    assert result["options"] == [3, 0] and result["chosen"] == 3
+    # The missing one was thrown away: kept are tries 1, 3 and 4.
+    assert len(state["calls"]) == 4 and len(result["attempts"]) == 3
+    assert result["options"] == [2, 0] and result["chosen"] == 2
     # Pick the other one from the grid shown above the result.
     app.button(key="img_pick_0_0").click().run()
     result = app.session_state.img_results[0]
@@ -633,3 +741,50 @@ def test_page_paste_reports_the_softening(images_app, monkeypatch):
     app.button(key="img_generate").click().run()
     assert not app.exception
     assert "softened to" in app.session_state.img_results[0]["label"]
+
+
+def test_a_cut_off_checker_answer_is_salvaged(monkeypatch):
+    from src import image_judge
+
+    config = app_settings.defaults()["images"]
+    # Problems repeated until the token cap, but the verdict fields came first.
+    cut = ('{"done": true, "extra_objects": false, "halo": true, "distorted": false, '
+           '"score": 5, "problems": ["the plant is not ' + "very " * 200)
+    sent = _judge_with(monkeypatch, cut)
+    verdict = image_judge.judge(config, picture(), mask_with((100, 100, 150, 150)), "x")
+    assert verdict["halo"] and verdict["score"] == 5 and not image_judge.passed(verdict, 1)
+    assert sent[0]["payload"]["options"]["num_predict"] == image_judge.MAX_TOKENS
+    # Cut off before the verdict fields: no verdict.
+    _judge_with(monkeypatch, '{"problems": ["the plant ' + "is " * 300)
+    with pytest.raises(image_judge.JudgeError, match="no verdict"):
+        image_judge.judge(config, picture(), mask_with((100, 100, 150, 150)), "x")
+
+
+def test_one_failed_check_does_not_stop_checking(images_app, monkeypatch):
+    from src import image_judge
+
+    app, state = _ready_page(images_app)
+    outcomes = [image_judge.JudgeError("The checker gave no verdict."), VERDICT_GOOD]
+
+    def judge(config, result, mask, request, reference=None, original=None):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(image_judge, "judge", judge)
+    app.button(key="img_generate").click().run()
+    result = app.session_state.img_results[0]
+    # The unchecked first try was thrown away; the second passed.
+    assert len(state["calls"]) == 2 and result["passed"] and len(result["attempts"]) == 1
+    assert result["discarded"] == 1
+
+
+def test_a_checker_that_keeps_failing_stops_the_run(monkeypatch):
+    from src import image_judge, images_page
+
+    error = image_judge.JudgeError("The checker gave no verdict.")
+    run, calls = _generate_directly(monkeypatch, [error, error])
+    with pytest.raises(images_page.service.ImageServiceError, match="failed twice"):
+        run()
+    assert len(calls) == 2

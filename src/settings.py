@@ -215,15 +215,22 @@ DEFAULTS = {
         "best_steps": 40,
         "best_max_side": 1024,
         # Maker-checker: up to `attempts` tries; with the checker on, a local
-        # vision model judges each and the page stops at the first that
-        # scores pass_score or more (src/image_judge.py).
-        "attempts": 3,
+        # vision model checks each for defects (extra objects, halo,
+        # distortion) in a close-up and in the whole picture, and the page
+        # stops at the first that has none and scores pass_score or more
+        # (src/image_judge.py).
+        "attempts": 10,
         # How many of the best attempts the page shows side by side to pick
         # from (1 = just the best). The page makes at least this many.
         "choices": 1,
         "checker": "vision",
         "checker_model": "qwen3.5:4b",
         "pass_score": 8,
+        # Quality first: with the checker on, a try scoring below min_score
+        # (or missing the request) is thrown away and redone; it never
+        # counts as an attempt. max_tries caps the tries per edit.
+        "min_score": 7,
+        "max_tries": 40,
         "checker_timeout": 300,
         # Replace with another picture (Paint by Example)
         "reference_model": "Fantasy-Studio/Paint-by-Example",
@@ -323,10 +330,11 @@ LIMITS = {
     "image_side": (256, 1536),
     "image_padding": (0, 512),
     "image_feather": (0, 64),
-    "image_attempts": (1, 10),
+    "image_attempts": (1, 30),
     "image_choices": (1, 6),
     "image_clear_margin": (0, 128),
     "pass_score": (1, 10),
+    "image_max_tries": (1, 200),
     "checker_timeout": (10, 1800),
 }
 
@@ -717,6 +725,8 @@ def _clean_images(raw, errors):
               "choices": ("Results to choose from", int, "image_choices"),
               "clear_margin": ("Clear margin", int, "image_clear_margin"),
               "pass_score": ("Passing score", int, "pass_score"),
+              "min_score": ("Lowest score kept", int, "pass_score"),
+              "max_tries": ("Most tries", int, "image_max_tries"),
               "checker_timeout": ("Checker timeout", int, "checker_timeout")}
     for name, (label, kind, limit) in labels.items():
         value = _number(raw.get(name, base[name]), limit, kind, False, errors,

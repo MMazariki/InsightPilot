@@ -644,7 +644,7 @@ def _images_tab(c):
     one, two, three = st.columns(3)
     with one:
         attempts = st.number_input(
-            "Attempts per edit", 1, 10, int(c["attempts"]), key=_key("img_attempts"),
+            "Attempts per edit", 1, 30, int(c["attempts"]), key=_key("img_attempts"),
             help="Default on the page. Each attempt uses the next seed.")
         choices = st.number_input(
             "Results to choose from", 1, 6, int(c["choices"]), key=_key("img_choices"),
@@ -671,9 +671,21 @@ def _images_tab(c):
     with three:
         pass_score = st.number_input(
             "Passing score (1-10)", 1, 10, int(c["pass_score"]), key=_key("img_pass"),
-            help="An attempt passes when the checker says the request was carried out "
-                 "and scores it at least this. In a test, clean results scored 9, "
-                 "results with a visible halo 7, missing objects 2.")
+            help="An attempt passes only when the checker finds the request carried out "
+                 "and no defect (no extra objects, no halo or outline, nothing "
+                 "distorted) in a close-up and in the whole picture, and its "
+                 "whole-picture score is at least this. In a test of 12 graded "
+                 "attempts, good ones scored 8-9.")
+        min_score = st.number_input(
+            "Lowest score kept (1-10)", 1, 10, int(c["min_score"]), key=_key("img_min_score"),
+            help="A try scoring below this, or missing the request, is thrown away: it "
+                 "does not count as an attempt and is never shown as a result. The page "
+                 "paints again instead.")
+        max_tries = st.number_input(
+            "Most tries per edit", 1, 200, int(c["max_tries"]), key=_key("img_max_tries"),
+            help="Safety cap on tries, thrown-away ones included. If none scores high "
+                 "enough by then, there is no result (and a message says so). Fast: "
+                 "about 20-35 s per try; Best quality: about 9 minutes per try.")
         checker_timeout = st.number_input("Checker timeout (seconds)", 10, 1800,
                                           int(c["checker_timeout"]), key=_key("img_ctimeout"))
 
@@ -735,6 +747,7 @@ def _images_tab(c):
             "attempts": attempts, "choices": choices, "checker": checker,
             "checker_model": checker_model,
             "pass_score": pass_score, "checker_timeout": checker_timeout,
+            "min_score": min_score, "max_tries": max_tries,
             "clear_first": clear_first, "clear_margin": clear_margin,
             "match_detail": match_detail}
 

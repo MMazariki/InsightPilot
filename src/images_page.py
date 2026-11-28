@@ -160,11 +160,16 @@ def _result_panel(index, result, show_before=True):
     if result.get("verdict"):
         tries = len(result.get("attempts") or [])
         if result.get("passed"):
-            st.success(f"Checker approved (attempt {result['chosen'] + 1} of {tries}): "
+            st.success(f"Checker approved (attempt {result['chosen'] + 1} of {tries} kept): "
                        + _verdict_text(result["verdict"]), icon=":material/verified:")
         else:
-            st.warning(f"No attempt passed the check; showing the best of {tries}: "
+            st.warning(f"No attempt passed the check; showing the best of {tries} that "
+                       f"scored {result.get('floor', 0)}/10 or more: "
                        + _verdict_text(result["verdict"]), icon=":material/rule:")
+    if result.get("discarded"):
+        st.caption(f":material/delete: {result['discarded']} of {result['tries']} tries "
+                   f"scored below {result['floor']}/10 (or missed the request) and were "
+                   "thrown away.")
     if result.get("note"):
         st.caption(":material/info: " + result["note"])
     if result.get("cleared") and show_before:
@@ -200,6 +205,8 @@ def _attempt_grid(index, result, numbers, prefix):
         with columns[place % len(columns)]:
             st.image(attempt["png"], width="stretch")
             st.caption(f"Attempt {number + 1}"
+                       + (f" (try {attempt['try']})" if attempt.get("try", number + 1)
+                          != number + 1 else "")
                        + (f" · {_verdict_text(attempt['verdict'])}"
                           if attempt["verdict"] else ""))
             st.button("Chosen" if number == result["chosen"] else "Use this one",
@@ -212,8 +219,12 @@ def _attempt_grid(index, result, numbers, prefix):
 def _verdict_text(verdict):
     if not verdict:
         return ""
+    from src import image_judge
+
+    found = image_judge.defects(verdict)
     text = (("✓ done" if verdict["done"] else "✗ not done")
-            + f" · score {verdict['score']}/10 · realism {verdict['realistic']}/10")
+            + (" · ✗ " + ", ".join(found) if found else " · no defects found")
+            + f" · score {verdict['score']}/10")
     return text + (f" · {verdict['problems']}" if verdict.get("problems") else "")
 
 
@@ -237,6 +248,10 @@ def _options(tries, choices):
     if any(t["verdict"] for t in tries):
         order.sort(key=lambda i: image_judge.rank(tries[i]["verdict"]), reverse=True)
     return order[:max(1, choices)]
+
+
+class NotGoodEnough(Exception):
+    """No try reached the minimum score: there is no result to show."""
 
 
 def _clear(image, mask, margin):
@@ -274,7 +289,7 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
             " · already as soft as the picture" if match else "")
         return {"png": png, "info": info, "label": label, "verdict": None,
                 "attempts": [{"png": png, "info": info, "verdict": None}], "chosen": 0}
-    cleared = None
+    cleared, original = None, image
     if clear:
         image, mask = _clear(image, mask, int(config["clear_margin"]))
         cleared = _png(image)
@@ -289,10 +304,18 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
     describe = mode == MODES[0]
     request = f"“{prompt}”" if describe else "something like the reference picture"
     negative = config["negative_prompt"]
-    tries, note, passes = [], "", 0
+    tries, note, passes, failures, number = [], "", 0, 0, 0
     attempts = max(attempts, choices)
-    for number in range(1, attempts + 1):
-        live.update(label=f"Attempt {number} of {attempts}: painting...")
+    # With the checker on, a try that is not carried out or scores below
+    # min_score is thrown away: it is not an attempt, never a result. Tries
+    # go on until enough attempts count, one passes, or max_tries is reached.
+    floor = int(config["min_score"]) if check else 0
+    max_tries = max(int(config["max_tries"]), attempts) if check else attempts
+    while len(tries) < attempts and number < max_tries:
+        number += 1
+        where = (f"Try {number} (kept {len(tries)} of {attempts}, at most {max_tries} tries)"
+                 if check else f"Attempt {number} of {attempts}")
+        live.update(label=f"{where}: painting...")
         attempt_seed = None if seed is None else seed + number - 1
         if describe:
             picture, info = service.describe(config, image, mask, prompt, attempt_seed,
@@ -301,24 +324,48 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
             picture, info = service.reference(config, image, mask, example, attempt_seed)
         verdict = None
         if check:
-            live.update(label=f"Attempt {number} of {attempts}: checking...")
+            live.update(label=f"{where}: checking...")
             try:
                 verdict = image_judge.judge(config, picture, mask, request,
-                                            None if describe else example)
+                                            None if describe else example, original=original)
             except image_judge.JudgeError as exc:
-                note, check = f"{exc} The remaining attempts were not checked.", False
-        tries.append({"png": _png(picture), "info": info, "verdict": verdict})
+                # An unchecked try is thrown away; a checker that keeps failing
+                # stops the run rather than letting unchecked results through.
+                failures += 1
+                if failures >= 2:
+                    raise service.ImageServiceError(
+                        f"{exc} It failed twice in a row, so the run was stopped. Check "
+                        "that Ollama is running, or turn off \"Check each attempt\".")
+            else:
+                failures = 0
+        kept = not check or (verdict is not None and verdict["done"]
+                             and verdict["score"] >= floor)
         with live:
             thumb, text = st.columns([1, 3], vertical_alignment="center")
             thumb.image(image_judge.view(picture, mask), width=120)
-            text.markdown(f"**Attempt {number}** · {float(info.get('seconds') or 0):.0f} s"
-                          + (f"  \n{_verdict_text(verdict)}" if verdict else ""))
-        if verdict and image_judge.passed(verdict, config["pass_score"]):
+            text.markdown(
+                f"**Try {number}** · {float(info.get('seconds') or 0):.0f} s"
+                + (f"  \n{_verdict_text(verdict)}" if verdict else "")
+                + ("" if kept else "  \n:red[**Thrown away:** "
+                   + ("the check failed" if verdict is None else
+                      "the request was not carried out" if not verdict["done"] else
+                      f"score {verdict['score']}/10 is below {floor}") + "]"))
+        if kept:
+            tries.append({"png": _png(picture), "info": info, "verdict": verdict,
+                          "try": number})
+        if kept and verdict and image_judge.passed(verdict, config["pass_score"]):
             passes += 1
             if passes >= choices:
                 break
             continue          # a good attempt: keep the negative prompt as it is
         negative = image_judge.next_negative(negative, verdict)
+    discarded = number - len(tries)
+    if not tries:
+        raise NotGoodEnough(
+            f"None of the {number} tries was good enough: each one either did not carry "
+            f"out the request or scored below {floor}/10, so nothing was kept. Try a "
+            "clearer description, a different mask, Best quality, or more tries "
+            "(Admin → Images → Most tries).")
     judged = [i for i, t in enumerate(tries) if t["verdict"]]
     options = _options(tries, choices)
     chosen = options[0]
@@ -328,8 +375,8 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
         (" · best quality" if describe and quality == "best" else "")
     return {"png": best["png"], "info": best["info"], "verdict": best["verdict"],
             "label": label, "attempts": tries, "chosen": chosen, "options": options,
-            "note": note, "cleared": cleared,
-            "checked": bool(judged), "passed": passed}
+            "note": note, "cleared": cleared, "discarded": discarded, "tries": number,
+            "floor": floor, "checked": bool(judged), "passed": passed}
 
 
 def render(settings, user):
@@ -428,9 +475,13 @@ def render(settings, user):
         if auto:
             one, two, three = st.columns(3)
             attempts = one.number_input(
-                "Attempts", 1, 10, int(config["attempts"]), key="img_attempts",
-                help="How many times to try at most. With the checker on, it stops once "
-                     "enough attempts pass; every attempt is kept to choose from.")
+                "Attempts", 1, 30, int(config["attempts"]), key="img_attempts",
+                help="How many attempts to make. With the checker on, a try that "
+                     f"scores below {config['min_score']}/10 or misses the request is "
+                     "thrown away and does not count: the page keeps painting (up to "
+                     f"{config['max_tries']} tries) and stops at the first attempt that "
+                     "passes (no extra objects, no halo, nothing distorted, score "
+                     f"{config['pass_score']}+). Kept attempts can be chosen from.")
             choices = two.number_input(
                 "Results to choose from", 1, 6, int(config["choices"]), key="img_choices",
                 help="How many of the best attempts to show side by side so you can pick "
@@ -481,7 +532,9 @@ def render(settings, user):
                        + ("Best quality takes minutes per attempt on this GPU."
                           if quality == "best" and mode == MODES[0]
                           else "Each attempt then takes about 15-40 s.")
-                       + (" Checking adds about 10 s per attempt." if check else ""))
+                       + (" Checking adds about 5-20 s per try; tries scoring below "
+                          f"{config['min_score']}/10 are thrown away and redone, so this "
+                          "can take many tries." if check else ""))
         if go and ready:
             live = st.status("Starting...", expanded=True)
             try:
@@ -490,8 +543,13 @@ def render(settings, user):
                                    choices=int(choices), clear=clear, match=match)
                 result.update(before=_png(image), mode=mode)
                 st.session_state.img_results.insert(0, result)
-                live.update(label=f"Done: {len(result['attempts'])} attempt(s)",
+                live.update(label=f"Done: {len(result['attempts'])} attempt(s) kept"
+                            + (f", {result['discarded']} thrown away"
+                               if result.get("discarded") else ""),
                             state="complete", expanded=False)
+            except NotGoodEnough as exc:
+                live.update(label="Nothing good enough was made", state="error")
+                st.error(str(exc), icon=":material/thumb_down:")
             except service.ImageServiceError as exc:
                 live.update(label="Stopped", state="error")
                 st.error(str(exc), icon=":material/error:")

@@ -219,15 +219,26 @@ computer. Claude models cannot make images, so this uses open models.
      test, Best's first attempt passed the checker with 9/10 and no halo,
      where Fast needed three attempts to reach 8/10. A smaller working size
      (768) was not reliably faster and looked worse.
-   * **Attempts** (default 3) and **Check each attempt** (on): a *maker-checker*
-     loop. After each attempt a local vision model (`qwen3.5:4b` in Ollama)
-     looks at the edited area and says whether the request was carried out
-     and how natural it looks (score 1-10, with the problems it sees). The
-     page redoes the edit with the next seed until an attempt is carried out
-     and scores 8 or more, or the attempts run out; then it keeps the best.
-     A complaint about halos or edges adds them to the next attempt's
-     negative prompt. Progress shows live. With checking off, every attempt
-     is made and you choose.
+   * **Attempts** (default 10, up to 30) and **Check each attempt** (on): a
+     *maker-checker* loop. After each attempt a local vision model
+     (`qwen3.5:4b` in Ollama) compares the original with the edit and
+     answers yes/no: is the requested thing there; did anything else appear
+     that nobody asked for; is there a halo, ring or outline; is anything
+     distorted; plus a score 1-10. An attempt passes only with no defect in
+     a close-up of the edited area *and* in a second look at the whole
+     picture, and a whole-picture score of 8 or more. The page redoes the
+     edit with the next seed until one passes or the attempts run out; then
+     it keeps the one with the fewest defects. Each defect found adds words
+     against it to the next attempt's negative prompt. Progress shows live.
+     With checking off, every attempt is made and you choose.
+   * **Quality first:** with checking on, a try that misses the request or
+     scores below **7/10** is thrown away. It does not count as an attempt,
+     is never offered to choose from and never becomes the result; the page
+     paints again instead, up to **40 tries** per edit (Admin → Images:
+     *Lowest score kept*, *Most tries per edit*). If no try reaches 7 by
+     then there is no result, only a message saying so. If the checker
+     fails twice in a row the run stops rather than let unchecked results
+     through.
    * **Clear the area first** (off by default, for model edits): the old
      content is wiped before the new goes in. The edit area grows by 16 px
      (Admin → Images) to catch edges and shadows the mask missed, and is
@@ -249,10 +260,15 @@ computer. Claude models cannot make images, so this uses open models.
    with its verdict and **Use this one**) and earlier results. The same seed
    repeats a result.
 
-Measured on this PC (RTX 3050, 6 GB): the checker told apart, correctly, all
-8 test attempts with and without the requested object, and scored results
-with a visible halo lower (7) than clean ones (9). A check takes about 9 s
-(the vision model is unloaded after each so the image model has the GPU).
+Measured on this PC (RTX 3050, 6 GB), on 12 Fast attempts graded by eye
+(4 clean, 8 with a stray disc, ball, rope, second pot or a halo): the first
+checker, which asked only for scores, passed 4 of the 8 bad ones. The
+yes/no checker passes none of the 8 bad ones; it is strict, so it also
+rejects some clean ones (1 of the 4 passed), which only means more
+attempts. A look takes about 8 s, a passing attempt two looks (the vision
+model is unloaded after each so the image model has the GPU). A live run
+rejected a rope, an unfinished plant and a dotted outline, then passed the
+4th attempt: about 2.5 minutes in all.
 
 How it works: only the area around the mask is sent to the model, at its
 working size, and the result is blended back with a soft edge, so the rest
