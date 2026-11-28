@@ -218,6 +218,9 @@ DEFAULTS = {
         # vision model judges each and the page stops at the first that
         # scores pass_score or more (src/image_judge.py).
         "attempts": 3,
+        # How many of the best attempts the page shows side by side to pick
+        # from (1 = just the best). The page makes at least this many.
+        "choices": 1,
         "checker": "vision",
         "checker_model": "qwen3.5:4b",
         "pass_score": 8,
@@ -230,6 +233,14 @@ DEFAULTS = {
         # Blending into the original
         "padding": 48,
         "feather": 8,
+        # Clear the area first: the edit area grows by clear_margin px and is
+        # filled smoothly from its surroundings before the model runs, so
+        # nothing of the old content shows (src/images_page._clear).
+        "clear_first": False,
+        "clear_margin": 16,
+        # Paste exactly: tone a sharper / higher-resolution picture down to
+        # the detail of the base picture around the mask (regions.match_detail).
+        "match_detail": True,
     },
     # Actions on an answer (email, Teams, To Do, export), each one only after
     # the user approves the exact draft: docs/AGENT_ACTIONS_PLAN.md.
@@ -313,6 +324,8 @@ LIMITS = {
     "image_padding": (0, 512),
     "image_feather": (0, 64),
     "image_attempts": (1, 10),
+    "image_choices": (1, 6),
+    "image_clear_margin": (0, 128),
     "pass_score": (1, 10),
     "checker_timeout": (10, 1800),
 }
@@ -679,6 +692,8 @@ def _clean_images(raw, errors):
         clean[name] = _text(raw.get(name, base[name])) or base[name]
     clean["negative_prompt"] = _text(raw.get("negative_prompt", base["negative_prompt"]))
     clean["free_ollama"] = bool(raw.get("free_ollama", base["free_ollama"]))
+    clean["clear_first"] = bool(raw.get("clear_first", base["clear_first"]))
+    clean["match_detail"] = bool(raw.get("match_detail", base["match_detail"]))
     for name, choices in (("quality", IMAGE_QUALITIES), ("checker", IMAGE_CHECKERS)):
         value = _text(raw.get(name, base[name])).lower()
         if value not in choices:
@@ -699,6 +714,8 @@ def _clean_images(raw, errors):
               "best_steps": ("Steps (best quality)", int, "image_steps"),
               "best_max_side": ("Working size (best quality)", int, "image_side"),
               "attempts": ("Attempts per edit", int, "image_attempts"),
+              "choices": ("Results to choose from", int, "image_choices"),
+              "clear_margin": ("Clear margin", int, "image_clear_margin"),
               "pass_score": ("Passing score", int, "pass_score"),
               "checker_timeout": ("Checker timeout", int, "checker_timeout")}
     for name, (label, kind, limit) in labels.items():

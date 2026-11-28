@@ -345,6 +345,7 @@ def images_app(tmp_path, monkeypatch):
         state["calls"].append((prompt, seed, mask.size))
         state.setdefault("qualities", []).append(quality)
         state.setdefault("negatives", []).append(negative)
+        state.setdefault("sent", []).append((image, mask))
         shade = 9 + len(state["calls"])
         return Image.new("RGB", image.size, (shade, shade, shade)), {
             "seed": str(10 + len(state["calls"])), "seconds": "2.0"}
@@ -492,3 +493,143 @@ def test_page_needs_its_permission(images_app):
     app.run()
     assert app.session_state.view == "chat" and not app.exception
     assert "nav_images" not in {b.key for b in app.button}
+
+
+def test_several_results_are_offered_to_pick_from(images_app):
+    app, state = _ready_page(images_app)
+    # Two results wanted: the loop goes on after the first pass until a second
+    # one passes, then offers the two best side by side.
+    state["verdicts"] = [VERDICT_GOOD, VERDICT_MISSING, VERDICT_HALO,
+                         {**VERDICT_GOOD, "score": 10}]
+    app.number_input(key="img_attempts").set_value(5)
+    app.number_input(key="img_choices").set_value(2)
+    app.button(key="img_generate").click().run()
+    assert not app.exception
+    result = app.session_state.img_results[0]
+    assert len(state["calls"]) == 4
+    assert result["options"] == [3, 0] and result["chosen"] == 3
+    # Pick the other one from the grid shown above the result.
+    app.button(key="img_pick_0_0").click().run()
+    result = app.session_state.img_results[0]
+    assert result["chosen"] == 0 and result["png"] == result["attempts"][0]["png"]
+
+
+def test_choices_without_the_checker_make_at_least_that_many(images_app):
+    app, state = _ready_page(images_app)
+    app.number_input(key="img_attempts").set_value(1)
+    app.number_input(key="img_choices").set_value(3)
+    app.toggle(key="img_check").set_value(False)
+    app.button(key="img_generate").click().run()
+    result = app.session_state.img_results[0]
+    assert len(state["calls"]) == 3 and result["options"] == [0, 1, 2]
+    assert app.button(key="img_pick_0_2") is not None
+
+
+def test_fill_hole_uses_only_the_surroundings():
+    from imagegen import regions
+
+    image = Image.new("RGB", (200, 100), (0, 0, 255))
+    image.paste((255, 0, 0), (0, 0, 100, 100))          # red left half, blue right
+    image.paste((0, 255, 0), (80, 30, 120, 70))         # the old object: green
+    hole = mask_with((70, 20, 130, 80), size=(200, 100))
+    filled = regions.fill_hole(image, hole)
+    # Nothing green is left; outside the hole nothing changed; the hole takes
+    # the colour of the side it is on.
+    assert all(filled.getpixel((x, y))[1] < 40 for x in range(70, 131, 5)
+               for y in range(20, 81, 5))
+    assert filled.getpixel((10, 10)) == (255, 0, 0) and filled.getpixel((190, 90)) == (0, 0, 255)
+    assert filled.getpixel((72, 50))[0] > filled.getpixel((72, 50))[2]
+    assert filled.getpixel((128, 50))[2] > filled.getpixel((128, 50))[0]
+
+
+def test_clear_first_wipes_the_area_and_widens_it(images_app):
+    app, state = _ready_page(images_app)
+    app.number_input(key="img_attempts").set_value(1)
+    app.toggle(key="img_check").set_value(False)
+    app.toggle(key="img_clear").set_value(True)
+    app.button(key="img_generate").click().run()
+    assert not app.exception
+    # No extra model pass: one edit, on a mask grown by the margin (16 px)
+    # and a picture whose masked area was refilled from its surroundings.
+    assert len(state["calls"]) == 1
+    sent_image, sent_mask = state["sent"][0]
+    left, top, right, bottom = sent_mask.getbbox()
+    assert left <= 100 - 14 and right >= 200 + 14
+    result = app.session_state.img_results[0]
+    assert result["cleared"]
+    assert any("after clearing" in e.label for e in app.expander)
+
+
+def test_clear_is_not_offered_for_an_exact_paste(images_app):
+    app, state = _ready_page(images_app)
+    app.radio(key="img_mode").set_value("Replace with another picture").run()
+    app.radio(key="img_method").set_value("Paste it exactly").run()
+    assert not [t for t in app.toggle if t.key == "img_clear"]
+
+
+def _texture(size, seed=3):
+    import random
+
+    rng = random.Random(seed)
+    image = Image.new("L", size)
+    image.putdata([rng.randrange(256) for _ in range(size[0] * size[1])])
+    return image.convert("RGB")
+
+
+def test_match_detail_softens_a_sharper_picture_to_the_base():
+    from imagegen import regions
+
+    base = regions.soften(_texture((300, 200)), 0.3)          # a soft, upscaled-looking base
+    sharp = _texture((600, 600), seed=5)                       # a crisp, larger picture
+    mask = mask_with((100, 50, 200, 150), size=(300, 200))
+    info = {}
+    result = regions.paste_reference(base, sharp, mask, feather=0, match=True, info=info)
+    assert info["detail"] < 0.6
+    inside = result.crop((110, 60, 190, 140))
+    around = base.crop((0, 0, 90, 200))
+    assert regions._detail(inside) <= regions._detail(around) * 1.15
+    # Without matching it stays far sharper than the base.
+    plain = regions.paste_reference(base, sharp, mask, feather=0)
+    assert regions._detail(plain.crop((110, 60, 190, 140))) > regions._detail(around) * 1.5
+
+
+def test_match_detail_leaves_an_already_soft_or_unmeasurable_picture_alone():
+    from imagegen import regions
+
+    sharp_base = _texture((300, 200))
+    soft = regions.soften(_texture((100, 100), seed=5), 0.3)
+    mask = mask_with((100, 50, 200, 150), size=(300, 200))
+    info = {}
+    regions.paste_reference(sharp_base, soft, mask, match=True, info=info)
+    assert info["detail"] == 1.0                        # never sharpened
+    plain_wall = Image.new("RGB", (300, 200), (200, 200, 200))
+    info = {}
+    regions.paste_reference(plain_wall, _texture((100, 100)), mask, match=True, info=info)
+    assert info["detail"] == 1.0                        # nothing to measure around it
+
+
+def test_page_paste_reports_the_softening(images_app, monkeypatch):
+    make, state = images_app
+    from imagegen import regions
+    from src import images_page
+
+    sharp = _texture((400, 400), seed=9)
+    monkeypatch.setattr(images_page, "_open", lambda upload, limit: (
+        (sharp, "") if upload is not None else (None, "")))
+    app = make()
+    soft = regions.soften(_texture((400, 300)), 0.3)
+    buffer = io.BytesIO()
+    soft.save(buffer, format="PNG")
+    app.session_state["img_source"] = {"png": buffer.getvalue(), "id": "soft",
+                                       "origin": "upload"}
+    state["mask"] = mask_with((100, 100, 199, 199))
+    app.run()
+    app.radio(key="img_mode").set_value("Replace with another picture").run()
+    monkeypatch.setattr(images_page.st, "file_uploader",
+                        lambda *a, **k: object() if "Picture to put" in a[0] else None)
+    app.run()
+    app.radio(key="img_method").set_value("Paste it exactly").run()
+    assert app.toggle(key="img_match").value is True
+    app.button(key="img_generate").click().run()
+    assert not app.exception
+    assert "softened to" in app.session_state.img_results[0]["label"]

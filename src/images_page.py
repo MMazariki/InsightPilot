@@ -135,6 +135,11 @@ def _service_panel(config):
 
 
 def _result_panel(index, result, show_before=True):
+    options = result.get("options") or []
+    if show_before and len(options) > 1:
+        st.markdown(f"**Pick one of the {len(options)} best results**")
+        _attempt_grid(index, result, options, "img_pick")
+        st.divider()
     before = Image.open(io.BytesIO(result["before"]))
     after = Image.open(io.BytesIO(result["png"]))
     if show_before:
@@ -162,6 +167,10 @@ def _result_panel(index, result, show_before=True):
                        + _verdict_text(result["verdict"]), icon=":material/rule:")
     if result.get("note"):
         st.caption(":material/info: " + result["note"])
+    if result.get("cleared") and show_before:
+        with st.expander("The picture after clearing (what the model started from)",
+                         icon=":material/ink_eraser:"):
+            st.image(result["cleared"], width="stretch")
     if info.get("flagged") in (True, "True"):
         st.warning("The model's safety filter blanked this result. Try another "
                    "description or seed.", icon=":material/block:")
@@ -173,20 +182,31 @@ def _result_panel(index, result, show_before=True):
                on_click=_keep_editing, args=(index,), width="stretch",
                help="Use this result as the picture to edit next (the mask starts empty).")
     attempts = result.get("attempts") or []
-    if len(attempts) > 1 and show_before:
+    options = result.get("options") or [result.get("chosen", 0)]
+    if len(attempts) > len(options) and show_before:
         with st.expander(f"All {len(attempts)} attempts", icon=":material/grid_view:"):
-            columns = st.columns(min(len(attempts), 4))
-            for number, attempt in enumerate(attempts):
-                with columns[number % len(columns)]:
-                    st.image(attempt["png"], width="stretch")
-                    st.caption(f"Attempt {number + 1}"
-                               + (f" · {_verdict_text(attempt['verdict'])}"
-                                  if attempt["verdict"] else ""))
-                    st.button("Chosen" if number == result["chosen"] else "Use this one",
-                              key=f"img_choose_{index}_{number}",
-                              disabled=number == result["chosen"], width="stretch",
-                              on_click=_choose, args=(index, number))
+            _attempt_grid(index, result, range(len(attempts)), "img_choose")
     return three
+
+
+def _attempt_grid(index, result, numbers, prefix):
+    """Attempts side by side, each with its verdict and "Use this one"."""
+
+    numbers = list(numbers)
+    attempts = result["attempts"]
+    columns = st.columns(min(len(numbers), 4))
+    for place, number in enumerate(numbers):
+        attempt = attempts[number]
+        with columns[place % len(columns)]:
+            st.image(attempt["png"], width="stretch")
+            st.caption(f"Attempt {number + 1}"
+                       + (f" · {_verdict_text(attempt['verdict'])}"
+                          if attempt["verdict"] else ""))
+            st.button("Chosen" if number == result["chosen"] else "Use this one",
+                      key=f"{prefix}_{index}_{number}",
+                      type="primary" if number == result["chosen"] else "secondary",
+                      disabled=number == result["chosen"], width="stretch",
+                      on_click=_choose, args=(index, number))
 
 
 def _verdict_text(verdict):
@@ -206,22 +226,58 @@ def _choose(index, attempt):
                   verdict=chosen["verdict"])
 
 
+def _options(tries, choices):
+    """Indexes of the attempts offered to pick from: the ``choices`` best by
+    the checker's verdict (ties keep their order), or the first ones if
+    nothing was checked."""
+
+    from src import image_judge
+
+    order = list(range(len(tries)))
+    if any(t["verdict"] for t in tries):
+        order.sort(key=lambda i: image_judge.rank(tries[i]["verdict"]), reverse=True)
+    return order[:max(1, choices)]
+
+
+def _clear(image, mask, margin):
+    """Wipe the old content before the edit: the area to edit grows by
+    ``margin`` px (so edges and shadows the mask missed are redrawn too) and
+    is filled smoothly from the colours around it, so nothing of what was
+    there can show through the soft edge or guide the model when "How much
+    may change" is below 1. Returns ``(image, mask)``."""
+
+    wide = regions.grow(mask, margin) if margin else mask
+    return regions.fill_hole(image, wide), wide
+
+
 def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
-              quality, attempts, check, live):
-    """Make the edit: up to ``attempts`` tries; with ``check``, the checker
-    judges each and the loop stops at the first that passes. Returns the
-    result dict (all attempts kept) or raises ImageServiceError."""
+              quality, attempts, check, live, choices=1, clear=False, match=True):
+    """Make the edit: at least ``choices`` and up to ``max(attempts, choices)``
+    tries; with ``check``, the checker judges each and the loop stops once
+    ``choices`` attempts have passed. The best ``choices`` are offered to
+    pick from. With ``clear``, the old content is wiped first
+    (``_clear``). Returns the result dict (all attempts kept) or raises
+    ImageServiceError."""
 
     from src import image_judge
 
     if mode == MODES[1] and method == METHODS[1]:
         started = time.time()
+        info = {}
         result = regions.paste_reference(image, example, mask, fit=fit,
-                                         feather=config["feather"])
+                                         feather=config["feather"], match=match, info=info)
         png = _png(result)
-        info = {"seconds": round(time.time() - started, 1)}
-        return {"png": png, "info": info, "label": "Pasted exactly", "verdict": None,
+        factor = info.pop("detail", 1.0)
+        info["seconds"] = round(time.time() - started, 1)
+        label = "Pasted exactly" + (
+            f" · softened to {factor:.0%} detail to match the picture" if factor < 1 else
+            " · already as soft as the picture" if match else "")
+        return {"png": png, "info": info, "label": label, "verdict": None,
                 "attempts": [{"png": png, "info": info, "verdict": None}], "chosen": 0}
+    cleared = None
+    if clear:
+        image, mask = _clear(image, mask, int(config["clear_margin"]))
+        cleared = _png(image)
     if not _status(config["service_url"]):
         if not service.start(config["service_url"]) or \
                 not _wait_for_service(config["service_url"]):
@@ -233,7 +289,8 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
     describe = mode == MODES[0]
     request = f"“{prompt}”" if describe else "something like the reference picture"
     negative = config["negative_prompt"]
-    tries, note = [], ""
+    tries, note, passes = [], "", 0
+    attempts = max(attempts, choices)
     for number in range(1, attempts + 1):
         live.update(label=f"Attempt {number} of {attempts}: painting...")
         attempt_seed = None if seed is None else seed + number - 1
@@ -257,16 +314,21 @@ def _generate(config, image, mask, mode, prompt, example, method, fit, seed,
             text.markdown(f"**Attempt {number}** · {float(info.get('seconds') or 0):.0f} s"
                           + (f"  \n{_verdict_text(verdict)}" if verdict else ""))
         if verdict and image_judge.passed(verdict, config["pass_score"]):
-            break
+            passes += 1
+            if passes >= choices:
+                break
+            continue          # a good attempt: keep the negative prompt as it is
         negative = image_judge.next_negative(negative, verdict)
     judged = [i for i, t in enumerate(tries) if t["verdict"]]
-    chosen = max(judged, key=lambda i: image_judge.rank(tries[i]["verdict"])) if judged else 0
+    options = _options(tries, choices)
+    chosen = options[0]
     best = tries[chosen]
     passed = bool(best["verdict"]) and image_judge.passed(best["verdict"], config["pass_score"])
     label = (request if describe else "Replaced with your picture (AI blend)") + \
         (" · best quality" if describe and quality == "best" else "")
     return {"png": best["png"], "info": best["info"], "verdict": best["verdict"],
-            "label": label, "attempts": tries, "chosen": chosen, "note": note,
+            "label": label, "attempts": tries, "chosen": chosen, "options": options,
+            "note": note, "cleared": cleared,
             "checked": bool(judged), "passed": passed}
 
 
@@ -322,7 +384,7 @@ def render(settings, user):
         st.html('<div class="ip-card-title">2 · What goes in the masked area</div>')
         mode = st.radio("Change", MODES, key="img_mode", horizontal=True,
                         label_visibility="collapsed")
-        prompt, example, method, fit = "", None, METHODS[0], "cover"
+        prompt, example, method, fit, match = "", None, METHODS[0], "cover", False
         if mode == MODES[0]:
             prompt = st.text_area(
                 "Describe what should be there", key="img_prompt", height=110,
@@ -346,6 +408,13 @@ def render(settings, user):
                 fit = {"Fill the area (crop)": "cover", "Show the whole picture": "contain"}[
                     st.radio("Fit", ["Fill the area (crop)", "Show the whole picture"],
                              key="img_fit", horizontal=True)]
+                match = st.toggle(
+                    "Match the picture's sharpness", value=bool(config["match_detail"]),
+                    key="img_match",
+                    help="When your picture is sharper or higher-resolution than the "
+                         "one being edited, its detail is toned down to the level just "
+                         "around the mask, so it blends in instead of standing out. "
+                         "Never sharpens.")
         quality = config["quality"]
         if mode == MODES[0]:
             quality = {"Fast": "fast", "Best (slower)": "best"}[st.radio(
@@ -357,18 +426,30 @@ def render(settings, user):
                      "minutes.")]
         auto = not (mode == MODES[1] and method == METHODS[1])
         if auto:
-            one, two = st.columns(2)
+            one, two, three = st.columns(3)
             attempts = one.number_input(
                 "Attempts", 1, 10, int(config["attempts"]), key="img_attempts",
-                help="How many times to try. With the checker on, it stops at the first "
-                     "attempt that passes; every attempt is kept to choose from.")
-            check = two.toggle(
+                help="How many times to try at most. With the checker on, it stops once "
+                     "enough attempts pass; every attempt is kept to choose from.")
+            choices = two.number_input(
+                "Results to choose from", 1, 6, int(config["choices"]), key="img_choices",
+                help="How many of the best attempts to show side by side so you can pick "
+                     "one. At least this many attempts are made; with the checker on, "
+                     "it keeps going until this many pass or the attempts run out.")
+            check = three.toggle(
                 "Check each attempt", value=config["checker"] == "vision", key="img_check",
                 help=f"A local vision model ({config['checker_model']}) looks at each "
                      "attempt and scores it; the page redoes the edit until one scores "
                      f"{config['pass_score']}/10 or more.")
         else:
-            attempts, check = 1, False
+            attempts, choices, check = 1, 1, False
+        clear = auto and st.toggle(
+            "Clear the area first", value=bool(config["clear_first"]), key="img_clear",
+            help="Wipe what is in the masked area before the new content goes in: the "
+                 f"area grows by {config['clear_margin']} px (to catch edges and shadows "
+                 "the mask missed) and is filled with the plain colours around it. "
+                 "Nothing of the old content then shows through the soft edge or "
+                 "guides the model. Costs no extra time.")
         with st.expander("More options", icon=":material/tune:"):
             seed_text = st.text_input("Seed (empty = random)", key="img_seed",
                                       help="The same seed, picture, mask and description "
@@ -405,7 +486,8 @@ def render(settings, user):
             live = st.status("Starting...", expanded=True)
             try:
                 result = _generate(config, image, mask, mode, prompt, example, method, fit,
-                                   seed, quality, int(attempts), check, live)
+                                   seed, quality, int(attempts), check, live,
+                                   choices=int(choices), clear=clear, match=match)
                 result.update(before=_png(image), mode=mode)
                 st.session_state.img_results.insert(0, result)
                 live.update(label=f"Done: {len(result['attempts'])} attempt(s)",

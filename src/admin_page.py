@@ -646,6 +646,11 @@ def _images_tab(c):
         attempts = st.number_input(
             "Attempts per edit", 1, 10, int(c["attempts"]), key=_key("img_attempts"),
             help="Default on the page. Each attempt uses the next seed.")
+        choices = st.number_input(
+            "Results to choose from", 1, 6, int(c["choices"]), key=_key("img_choices"),
+            help="Default on the page: how many of the best attempts are shown side by "
+                 "side to pick from. With the checker on, the page keeps going until "
+                 "this many pass (or the attempts run out).")
         checker = st.radio("Check each attempt", app_settings.IMAGE_CHECKERS,
                            index=app_settings.IMAGE_CHECKERS.index(c["checker"]),
                            format_func={"vision": "With a vision model", "off": "Off"}.get,
@@ -689,7 +694,26 @@ def _images_tab(c):
                                          key=_key("img_reference_side"),
                                          help="Paint by Example was trained at 512.")
 
+    st.markdown("**Clear the area first**")
+    one, two = st.columns(2)
+    with one:
+        clear_first = st.checkbox(
+            "On by default", value=c["clear_first"], key=_key("img_clear_first"),
+            help="Default on the page. The old content is wiped (filled with the plain "
+                 "colours around it) before the model draws the new content.")
+    with two:
+        clear_margin = st.number_input(
+            "Clear margin (pixels)", 0, 128, int(c["clear_margin"]),
+            key=_key("img_clear_margin"),
+            help="How far beyond the mask to clear and redraw, to catch edges and "
+                 "shadows of the old content that the mask missed.")
+
     st.markdown("**Blending into the picture**")
+    match_detail = st.checkbox(
+        "Pasting: match the picture's sharpness (default on the page)",
+        value=c["match_detail"], key=_key("img_match_detail"),
+        help="Paste it exactly: a sharper or higher-resolution picture is toned down to "
+             "the level of detail around the mask, so it does not stand out.")
     one, two = st.columns(2)
     with one:
         padding = st.number_input(
@@ -708,8 +732,11 @@ def _images_tab(c):
             "reference_guidance": reference_guidance, "reference_max_side": reference_side,
             "padding": padding, "feather": feather, "quality": quality,
             "best_model": best_model, "best_steps": best_steps, "best_max_side": best_side,
-            "attempts": attempts, "checker": checker, "checker_model": checker_model,
-            "pass_score": pass_score, "checker_timeout": checker_timeout}
+            "attempts": attempts, "choices": choices, "checker": checker,
+            "checker_model": checker_model,
+            "pass_score": pass_score, "checker_timeout": checker_timeout,
+            "clear_first": clear_first, "clear_margin": clear_margin,
+            "match_detail": match_detail}
 
 
 def _ollama_models(base_url):

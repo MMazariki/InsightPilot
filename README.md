@@ -206,6 +206,10 @@ computer. Claude models cannot make images, so this uses open models.
      **Blend it in (AI)** (Paint by Example: the model redraws the area to
      look like your picture, matching light and perspective) or **Paste it
      exactly** (your picture cut to the mask; fill the area or show it whole).
+     With **Match the picture's sharpness** (on by default), a sharper or
+     higher-resolution picture is toned down to the level of detail just
+     around the mask (scaled down and back up until it is no sharper), so it
+     blends in; the result line says how much. It never sharpens.
 4. **Quality, attempts and checking** (for model edits):
    * **Quality:** *Fast* (Stable Diffusion 1.5 inpainting, about 15 s an
      attempt) or *Best (slower)* (SDXL inpainting: sharper and follows the
@@ -224,6 +228,21 @@ computer. Claude models cannot make images, so this uses open models.
      A complaint about halos or edges adds them to the next attempt's
      negative prompt. Progress shows live. With checking off, every attempt
      is made and you choose.
+   * **Clear the area first** (off by default, for model edits): the old
+     content is wiped before the new goes in. The edit area grows by 16 px
+     (Admin → Images) to catch edges and shadows the mask missed, and is
+     filled smoothly with the colours around it, so nothing of the old
+     content shows through the soft edge or guides the model when "How much
+     may change" is below 1. No extra time. Measured: at full strength the
+     models never use what is *inside* the mask (same seed, original vs. the
+     area painted magenta: the same result); what can merge is at the edges.
+     A model-drawn "empty background" first pass was tried and dropped: SD
+     1.5 invented objects (a giant roll, sofa parts) in it.
+   * **Results to choose from** (default 1, up to 6): how many of the best
+     attempts are shown side by side above the result, each with its verdict
+     and **Use this one**. At least that many attempts are made; with the
+     checker on, the page keeps going until that many pass (or the attempts
+     run out), then offers the best ones.
 5. **Generate.** The result shows before/after and the checker's verdict,
    with **Download PNG**, **Try again** (new random seed), **Keep editing
    this** (the result becomes the picture to edit), **All attempts** (each
@@ -247,7 +266,7 @@ ones take about 10-40 s.
 * **Settings:** Admin → Images: models, steps, guidance, change strength,
   avoid-list (negative prompt), working sizes, context around the mask,
   soft edge, upload limit, unloading Ollama, timeout; default quality and
-  the best-quality model, its steps and working size; attempts, checking
+  the best-quality model, its steps and working size; attempts, results to choose from, clearing first, checking
   on/off, the checker model, the passing score and its timeout.
 * **Install (once):** `.\scripts\setup_imagegen.ps1 -Models` in PowerShell
   in the project folder: a separate Python 3.12 environment
