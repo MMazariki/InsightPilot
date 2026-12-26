@@ -1,0 +1,543 @@
+"""The Discussion Room: the analyst team as a group chat.
+
+The page (``src/discussion_page.py``) shows the team's work as messages
+between the agents, and the user can call on any agent to give its opinion
+on the investigation so far or to suggest an action.
+
+    transcript(events)          team events -> chat messages, as they come
+    opinion(agent, context)     one agent's view: {"text", "action"}
+
+An opinion comes from the analyst model when there is one (JSON reply,
+every number checked against the findings by the critic); without a model,
+or when it fails, the agent answers from rules over the findings.
+
+An action is ``{"label", "question", "target"}``: ``target`` "team" asks the
+analyst team ``question``, "sql" asks the SQL agent, and None is advice for
+the business with nothing to run.
+"""
+
+import re
+
+from src.dbchat.analyst import agents, critic, semantic
+from src.dbchat.analyst.periods import Period
+
+# The agents with a button, in the order of the side panel.
+AGENTS = {
+    "Planner": {
+        "icon": ":material/route:",
+        "role": "reads the question and decides the metric, the periods and the comparison",
+        "ask": "Is the framing right?",
+        "focus": "Say whether the question was framed well (metric, periods, comparison). "
+                 "Suggest one different angle worth analysing: another metric, another "
+                 "period or another comparison."},
+    "Investigator": {
+        "icon": ":material/query_stats:",
+        "role": "runs the queries: totals, the split of the change, every segment",
+        "ask": "What should we dig into?",
+        "focus": "Point at the one finding most worth digging into and suggest the "
+                 "drill-down that would show more (a segment by another dimension)."},
+    "Lead analyst": {
+        "icon": ":material/psychology:",
+        "role": "ranks the findings and names the most likely root cause",
+        "ask": "What is the root cause?",
+        "focus": "Give your verdict on the most likely root cause and how sure you are, "
+                 "then suggest the next step for the business."},
+    "SQL agent": {
+        "icon": ":material/database:",
+        "role": "checks a detail on the raw tables with its own SQL",
+        "ask": "What should we check in the raw data?",
+        "focus": "Suggest one concrete check on the raw tables (orders, order items, "
+                 "customers, products, marketing spend) that would confirm or rule out "
+                 "the main explanation. Write the check as a plain-English question."},
+    "Writer": {
+        "icon": ":material/edit_note:",
+        "role": "explains the findings in plain words",
+        "ask": "How do we tell the managers?",
+        "focus": "Give the two-sentence version for a busy manager, then suggest a "
+                 "practical business action that follows from the findings."},
+    "Critic": {
+        "icon": ":material/fact_check:",
+        "role": "checks every number and challenges the conclusion",
+        "ask": "What could be wrong?",
+        "focus": "Challenge the conclusion: weak evidence, another explanation, "
+                 "seasonality, a missing comparison. Suggest the one check that would "
+                 "settle it."},
+    "Compliance": {
+        "icon": ":material/policy:",
+        "role": "checks the findings and the suggested actions for compliance risks",
+        "ask": "Is this allowed?",
+        "focus": "Review the findings and the actions the other agents suggested for "
+                 "compliance risks: customers' personal data (names, emails) and privacy "
+                 "rules such as GDPR for EU customers, marketing consent, fair pricing (no "
+                 "unjustified price differences between countries or customer groups), "
+                 "and presenting estimates as facts in reports. Say what is fine and what "
+                 "needs care, and suggest one safeguard."},
+    "Conclusion": {
+        "icon": ":material/gavel:",
+        "role": "has the final word: weighs the findings and what every agent said",
+        "ask": "What is the final word?",
+        "focus": "Close the discussion. Weigh the findings and what the other agents said "
+                 "(including any doubts and compliance concerns), then state: the conclusion "
+                 "(the most likely root cause), how sure the team is, and the one action to "
+                 "take next. Mention the agents you agree or disagree with by name."},
+}
+ICONS = {name: spec["icon"] for name, spec in AGENTS.items()}
+ICONS["Translator"] = ":material/translate:"
+ICONS["Team"] = ":material/groups:"
+
+# What an agent says when it takes over from another, so the work reads as
+# a conversation.
+HANDOFFS = {
+    ("Translator", "Planner"): "Thanks, Translator.",
+    ("Planner", "Investigator"): "Thanks, Planner. I'll run the numbers.",
+    ("Investigator", "Lead analyst"): "Thanks, Investigator. Let me rank what you found.",
+    ("Lead analyst", "Investigator"): "On it.",
+    ("Lead analyst", "SQL agent"): "Checking that on the raw tables.",
+    ("SQL agent", "Lead analyst"): "Thanks, SQL agent.",
+    ("SQL agent", "Writer"): "I have everything I need.",
+    ("Investigator", "Writer"): "Thanks, everyone. I'll write it up.",
+    ("Lead analyst", "Writer"): "Thanks, Lead analyst. I'll write it up.",
+    ("Writer", "Critic"): "Writer, I checked your draft.",
+}
+
+MAX_TEXT = 900
+MAX_QUESTION = 220
+HISTORY = 10
+HISTORY_CONCLUSION = 30
+DRIVERS = ("driver", "drill", "segment", "sql", "seasonality", "unusual", "metric")
+
+
+# ------------------------------------------------------------ transcript
+
+def new_message(agent, text="", kind="work"):
+    return {"role": "agent", "agent": agent, "lines": [text] if text else [], "kind": kind,
+            "queries": [], "charts": [], "action": None, "markdown": ""}
+
+
+def add_event(messages, event):
+    """Fold one team event into ``messages`` (a list of chat messages).
+    Returns the message that changed, or None."""
+
+    kind = event["type"]
+    if kind == "agent":
+        name = event["agent"]
+        last = messages[-1] if messages else None
+        if last and last.get("role") == "agent" and last["agent"] == name \
+                and last["kind"] == "work":
+            last["lines"].append(event["text"])
+            return last
+        before = last["agent"] if last and last.get("role") == "agent" else None
+        greeting = HANDOFFS.get((before, name), "")
+        message = new_message(name)
+        message["lines"].append(f"{greeting} {event['text']}".strip() if greeting
+                                else event["text"])
+        messages.append(message)
+        return message
+    if kind == "query":
+        for message in reversed(messages):
+            if message.get("role") == "agent":
+                message["queries"].append(event)
+                return message
+        return None
+    if kind == "done":
+        answer = event["answer"]
+        writer = next((m for m in reversed(messages)
+                       if m.get("role") == "agent" and m["agent"] == "Writer"), None)
+        if writer is None:
+            writer = new_message("Writer")
+            messages.append(writer)
+        writer["kind"] = "answer"
+        writer["markdown"] = answer["markdown"]
+        writer["charts"] = answer.get("charts") or []
+        writer["next_questions"] = answer.get("next_questions") or []
+        return writer
+    if kind == "error":
+        message = new_message("Team", event["message"], kind="error")
+        messages.append(message)
+        return message
+    return None
+
+
+def transcript(events):
+    messages = []
+    for event in events:
+        add_event(messages, event)
+    return messages
+
+
+def message_text(message):
+    """A message as plain text, for the model's view of the chat."""
+
+    if message.get("role") == "user":
+        return f"User: {message['content']}"
+    body = message.get("markdown") or " ".join(message.get("lines") or [])
+    action = message.get("action")
+    if action:
+        body += f" (suggested: {action['label']})"
+    return f"{message['agent']}: {body}"
+
+
+# ------------------------------------------------------------ context
+
+def context(question, answer, messages, model):
+    """What every agent knows: the question, the plan, the findings, the chat."""
+
+    return {"question": question or "", "answer": answer or None,
+            "messages": list(messages or []), "model": model}
+
+
+def _findings(ctx):
+    return (ctx["answer"] or {}).get("findings") or []
+
+
+def facts(ctx):
+    out = []
+    for finding in _findings(ctx):
+        out.append(finding["summary"])
+        out.extend(finding.get("facts") or [])
+    return out
+
+
+def _drivers(ctx):
+    return sorted([f for f in _findings(ctx) if f["kind"] in DRIVERS and not f.get("spread")],
+                  key=lambda f: -f["strength"])
+
+
+def _plan(ctx):
+    return (ctx["answer"] or {}).get("plan") or {}
+
+
+def _period(ctx, key="current"):
+    period = Period.from_dict(_plan(ctx).get(key))
+    return period.text() if period else ""
+
+
+def _metric_label(ctx):
+    metric = _plan(ctx).get("metric")
+    if not metric:
+        return "revenue"
+    return semantic.label(ctx["model"], metric).lower()
+
+
+def findings_text(ctx):
+    lines = []
+    for finding in sorted(_findings(ctx), key=lambda f: -f["strength"]):
+        lines.append(f"{finding['id']} [{finding['kind']}] {finding['title']} "
+                     f"(strength {finding['strength']:.2f})")
+        lines.extend(f"  - {fact}" for fact in (finding.get("facts") or [finding["summary"]])[:6])
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------ opinions
+
+OPINION = """You are the {agent} in a team of data analysts investigating an online
+shop's database. Your job: you {role}.
+The user asked you for your opinion. {focus}
+
+Rules:
+- Speak as yourself, in the first person, to the user and the team. You may
+  agree or disagree with another agent by name.
+- 2 to 4 short sentences. Plain business language, no SQL, no markdown headings.
+- Use only numbers that appear in the findings, written as they are there.
+  If there are no findings yet, use no numbers.
+- Suggest at most one action. If the team or the SQL agent can answer it from
+  the data, write it as a question for them ("question"); otherwise it is
+  advice for the business and "question" is null.
+
+Reply with one JSON object only:
+{{"message": "...", "action": {{"label": "short action", "question": "... or null",
+"target": "team|sql|null"}}}}
+Use "action": null when you have nothing to suggest."""
+
+
+def instructions(agent, prompts=None):
+    """The agent's instructions: the administrator's prompt from Admin ->
+    DBChat (``settings["dbchat"]["agent_prompts"]``), else the built-in one."""
+
+    custom = ((prompts or {}).get(agent) or "").strip()
+    return custom or AGENTS[agent]["focus"]
+
+
+def _prompt(agent, ctx, request="", prompts=None):
+    spec = AGENTS[agent]
+    system = OPINION.format(agent=agent, role=spec["role"], focus=instructions(agent, prompts))
+    parts = []
+    if ctx["question"]:
+        parts.append(f"The question: {ctx['question']}")
+        plan = _plan(ctx)
+        if plan:
+            period = _period(ctx)
+            baseline = _period(ctx, "baseline")
+            parts.append(f"The plan: {plan.get('intent', '').replace('_', ' ')} of "
+                         f"{_metric_label(ctx)}"
+                         + (f", {period}" if period else "")
+                         + (f" vs {baseline}" if baseline else ""))
+    else:
+        parts.append("No question has been asked yet.")
+    text = findings_text(ctx)
+    parts.append("Findings:\n" + text if text else "No findings yet.")
+    # The conclusion weighs the whole discussion; the others its last turns.
+    tail = HISTORY_CONCLUSION if agent == "Conclusion" else HISTORY
+    chat = [message_text(m) for m in ctx["messages"][-tail:]]
+    if chat:
+        parts.append("The chat so far:\n" + "\n".join(chat))
+    if request:
+        parts.append(f"The user asks you directly: {request}\nAnswer that, as the {agent}.")
+    else:
+        parts.append(f"Now give your opinion as the {agent}.")
+    return [{"role": "system", "content": system},
+            {"role": "user", "content": "\n\n".join(parts)}]
+
+
+def _clean_action(raw, agent):
+    if not isinstance(raw, dict):
+        return None
+    label = str(raw.get("label") or "").strip()
+    question = raw.get("question")
+    question = str(question).strip() if question not in (None, "", "null") else ""
+    target = raw.get("target")
+    if question:
+        target = target if target in ("team", "sql") else ("sql" if agent == "SQL agent"
+                                                           else "team")
+    else:
+        target = None
+    if not label and not question:
+        return None
+    return {"label": (label or question)[:MAX_QUESTION],
+            "question": question[:MAX_QUESTION] or None, "target": target}
+
+
+def _checked(text, known):
+    """The sentences of ``text`` whose numbers the findings support, and how
+    many were removed."""
+
+    kept, removed = [], 0
+    for sentence in critic.SENTENCE.split(text or ""):
+        if critic.unsupported(sentence, known):
+            removed += 1
+        else:
+            kept.append(sentence)
+    return " ".join(kept).strip(), removed
+
+
+def opinion(agent, ctx, chat=None, request="", prompts=None):
+    """``{"text", "action", "source", "removed", "note"}``: the agent's view.
+    ``request``: what the user asked this agent directly (may be empty).
+    ``prompts``: {agent: instructions} set by the administrator.
+    ``source`` is "model" or "rules"."""
+
+    if agent not in AGENTS:
+        raise ValueError(f"Unknown agent: {agent}")
+    note = ""
+    if chat is not None:
+        try:
+            data = agents.call_json(chat, _prompt(agent, ctx, request, prompts))
+        except agents.AgentError as exc:
+            note = f"The model failed ({exc}); answered from the findings."
+        else:
+            text = re.sub(r"\s+", " ", str(data.get("message") or "")).strip()[:MAX_TEXT]
+            text, removed = _checked(text, facts(ctx))
+            action = _clean_action(data.get("action"), agent)
+            if action and action["question"] and critic.unsupported(action["question"],
+                                                                     facts(ctx)):
+                action = None
+            if text:
+                return {"text": text, "action": action, "source": "model",
+                        "removed": removed, "note": ""}
+            note = "The model's reply used numbers the findings do not support; " \
+                   "answered from the findings."
+    out = RULES[agent](ctx)
+    out.update(source="rules", removed=0, note=note)
+    return out
+
+
+# ------------------------------------------------------------ rules
+
+def _ask(label, question, target="team"):
+    return {"label": label, "question": question, "target": target}
+
+
+def _other_dimension(ctx, used):
+    for dim in semantic.drivers(ctx["model"]):
+        if dim != used:
+            return dim
+    return None
+
+
+def _planner(ctx):
+    if not ctx["answer"]:
+        return {"text": "Ask me about a change in the business and I will pick the metric, "
+                        "the periods and what to compare them with. \"Why\" questions work "
+                        "best, for example a drop in revenue or in orders.",
+                "action": _ask("Start with the recent drop",
+                               "Why was there a sudden drop in transactions recently?")}
+    plan = _plan(ctx)
+    metric = plan.get("metric") or "revenue"
+    other = "orders" if metric != "orders" else "revenue"
+    other_label = semantic.label(ctx["model"], other).lower() \
+        if other in semantic.metric_names(ctx["model"]) else other
+    period, baseline = _period(ctx), _period(ctx, "baseline")
+    framed = f"We looked at {_metric_label(ctx)}" + (f" for {period}" if period else "") \
+        + (f" against {baseline}" if baseline else "") + "."
+    when = f" in {period}" if period else " recently"
+    return {"text": f"{framed} To be sure this is not the story of one metric only, I would "
+                    f"look at {other_label} over the same periods.",
+            "action": _ask(f"Explain {other_label}{when}", f"Why did {other_label} change{when}?")}
+
+
+def _investigator(ctx):
+    drivers = [f for f in _drivers(ctx) if f.get("segment")]
+    if not drivers:
+        return {"text": "I have nothing to dig into yet. Once there is a question I measure "
+                        "the totals, split the change into its parts and compare every segment.",
+                "action": None}
+    top = drivers[0]
+    by = _other_dimension(ctx, top.get("dimension"))
+    text = f"The strongest signal is {top['title']}: {top['summary']}"
+    if not by:
+        return {"text": text, "action": None}
+    by_label = semantic.label(ctx["model"], by).lower()
+    period = _period(ctx)
+    return {"text": text + f" I would break {top['segment']} down by {by_label} to see where "
+                           "inside it the change happened.",
+            "action": _ask(f"Break {top['segment']} down by {by_label}",
+                           f"Break down {_metric_label(ctx)} for {top['segment']} by {by_label}"
+                           + (f" in {period}" if period else ""))}
+
+
+def _lead(ctx):
+    drivers = _drivers(ctx)
+    if not drivers:
+        return {"text": "No verdict yet: I rank the findings once the investigator has run "
+                        "the numbers. Ask the team a question first.", "action": None}
+    top = drivers[0]
+    sure = "fairly sure" if top["strength"] >= 0.5 else "not yet sure"
+    text = f"My read: the main cause is {top['title']}. {top['summary']} I am {sure} of it."
+    if len(drivers) > 1:
+        text += f" {drivers[1]['title']} comes second."
+    segment = top.get("segment")
+    action = (_ask(f"Follow {segment} over 12 months",
+                   f"How has {_metric_label(ctx)} in {segment} developed over the last "
+                   "12 months?") if segment else None)
+    return {"text": text, "action": action}
+
+
+def _sql(ctx):
+    drivers = [f for f in _drivers(ctx) if f.get("segment")]
+    if not drivers:
+        return {"text": "Ask me anything that needs a plain lookup on the tables, for example "
+                        "the top customers or the orders per status.",
+                "action": _ask("Orders per status", "How many orders are there per status?",
+                               "sql")}
+    top = drivers[0]
+    period = _period(ctx)
+    question = (f"How many orders and how much revenue per week were there for "
+                f"{top['segment']}" + (f" in {period}" if period else "") + "?")
+    return {"text": f"The analysis points at {top['segment']}. I can check that on the raw "
+                    "order rows, week by week, so we can see exactly when it started.",
+            "action": _ask("Check it week by week", question, "sql")}
+
+
+def _writer(ctx):
+    answer = ctx["answer"] or {}
+    markdown = answer.get("markdown") or ""
+    if not markdown:
+        return {"text": "Nothing to write up yet. Ask the team a question and I will explain "
+                        "the findings in plain words.", "action": None}
+    first = critic.SENTENCE.split(markdown.split("\n\n")[0].strip())[0]
+    drivers = _drivers(ctx)
+    text = f"For a manager, in one line: {first}"
+    if drivers:
+        text += f" The thing to act on is {drivers[0]['title']}."
+    return {"text": text, "action": None}
+
+
+def _critic(ctx):
+    findings = _findings(ctx)
+    if not findings:
+        return {"text": "I check every number the writer uses against the query results, and "
+                        "I will challenge the conclusion once there is one.", "action": None}
+    doubts = []
+    seasonal = [f for f in findings if f["kind"] == "seasonality"]
+    if seasonal:
+        doubts.append(seasonal[0]["summary"])
+    weak = [f for f in _drivers(ctx) if f["strength"] < 0.3]
+    if weak:
+        doubts.append(f"{weak[0]['title']} is a weak signal; I would not act on it alone.")
+    notes = [n for n in (ctx["answer"] or {}).get("notes") or [] if n]
+    doubts.extend(notes[:1])
+    if not doubts:
+        doubts.append("The numbers check out, but one period against another can hide the "
+                      "season.")
+    period = _period(ctx)
+    action = (_ask("Compare with last year",
+                   f"Did {_metric_label(ctx)} change the same way a year before {period}?")
+              if period else None)
+    return {"text": " ".join(doubts), "action": action}
+
+
+PERSONAL = re.compile(r"\b(email|e-mail|name|names|address|phone|customer list|"
+                      r"individual customers?|which customers|top customers?)\b", re.I)
+EU = ("Germany", "France", "Netherlands", "Spain", "Italy", "Belgium", "Austria", "Ireland",
+      "Sweden", "Poland", "Denmark", "Finland", "Portugal")
+
+
+def _compliance(ctx):
+    suggested = [m["action"] for m in ctx["messages"]
+                 if m.get("role") == "agent" and m.get("action")]
+    points = []
+    personal = [a for a in suggested if PERSONAL.search(
+        f"{a.get('label', '')} {a.get('question') or ''}")]
+    if personal:
+        points.append(f"The suggestion \"{personal[-1]['label']}\" would look at individual "
+                      "customers: keep it to aggregates, or limit who sees names and emails.")
+    text = " ".join(facts(ctx))
+    eu = [c for c in EU if c in text]
+    if eu:
+        points.append(f"Customers in {eu[0]} are covered by GDPR: any follow-up campaign "
+                      "needs their marketing consent, and their data stays in the EU.")
+    if re.search(r"\bprice|pricing\b", text, re.I) or any(
+            re.search(r"\bprice|discount", a.get("label", ""), re.I) for a in suggested):
+        points.append("If prices change by country or customer group, the reason must be "
+                      "documented and fair.")
+    if not ctx["answer"]:
+        return {"text": "I check the findings and every suggested action for privacy, "
+                        "consent and fair-treatment risks. The analysis itself uses totals "
+                        "only, no personal data.", "action": None}
+    if not points:
+        points.append("The analysis uses totals only and no personal data, so nothing here "
+                      "needs care.")
+    points.append("Figures labelled 'expected' are estimates and should be reported as such.")
+    return {"text": " ".join(points[:3]),
+            "action": {"label": "Report only aggregated figures, no customer-level data",
+                       "question": None, "target": None}}
+
+
+def _conclusion(ctx):
+    drivers = _drivers(ctx)
+    if not drivers:
+        return {"text": "There is nothing to conclude yet. Ask the team a question, hear the "
+                        "agents out, then call on me for the final word.", "action": None}
+    top = drivers[0]
+    sure = "fairly sure" if top["strength"] >= 0.5 else "not yet sure"
+    said = [m for m in ctx["messages"] if m.get("role") == "agent" and m["kind"] == "opinion"]
+    heard = sorted({m["agent"] for m in said})
+    parts = [f"Final word: the most likely root cause is {top['title']}. {top['summary']}",
+             f"The team is {sure} of it."]
+    if heard:
+        parts.append("I weighed what " + ", ".join(heard) + " said.")
+    concerns = [m for m in said if m["agent"] in ("Critic", "Compliance")]
+    if concerns:
+        parts.append(f"The {concerns[-1]['agent'].lower()}'s concerns stand and should be "
+                     "addressed before acting.")
+    actions = [m["action"] for m in said if m.get("action")]
+    action = actions[-1] if actions else (
+        _ask(f"Follow {top['segment']} over 12 months",
+             f"How has {_metric_label(ctx)} in {top['segment']} developed over the last "
+             "12 months?") if top.get("segment") else None)
+    return {"text": " ".join(parts), "action": action}
+
+
+RULES = {"Planner": _planner, "Investigator": _investigator, "Lead analyst": _lead,
+         "SQL agent": _sql, "Writer": _writer, "Critic": _critic,
+         "Compliance": _compliance, "Conclusion": _conclusion}

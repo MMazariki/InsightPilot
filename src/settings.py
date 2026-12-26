@@ -189,8 +189,23 @@ DEFAULTS = {
         "example_questions": [
             "Which 5 customers spent the most?",
             "Revenue by product category",
-            "How many orders per status?",
+            "Why was there a sudden drop in transactions recently?",
+            "Why did revenue fall in Q2 2026?",
         ],
+        # Analyst team (src/dbchat/analyst): "why" and business-analysis
+        # questions. auto = the router decides, always = every question,
+        # off = only the SQL agent.
+        "analyst_mode": "auto",
+        # max_output_tokens: a small model can loop inside a JSON reply.
+        "analyst": dict(MODEL_DEFAULTS, model="qwen2.5:7b-instruct", keep_alive="5m",
+                        max_output_tokens=1500),
+        "analyst_drilldowns": 2,
+        "analyst_sql_check": True,
+        # JSON; empty = the built-in model of the demo shop database.
+        "semantic_model": "",
+        # Discussion Room: {agent: instructions} replacing an agent's built-in
+        # prompt (src/dbchat/analyst/room.py AGENTS); missing = built-in.
+        "agent_prompts": {},
     },
     # Images page: edit the masked part of a picture with local diffusion
     # models (imagegen/server.py, its own Python 3.12 environment).
@@ -319,6 +334,7 @@ LIMITS = {
     "smtp_port": (1, 65535),
     "dbchat_num_ctx": (1024, 131072),
     "max_tool_rounds": (1, 50),
+    "analyst_drilldowns": (0, 5),
     "rows_for_model": (1, 500),
     "max_rows": (1, 10000),
     "query_timeout": (1, 600),
@@ -684,9 +700,56 @@ def _clean_dbchat(raw, errors):
         value = _number(raw.get(name, base[name]), limit, kind, False, errors,
                         f"DBChat: {label}")
         clean[name] = base[name] if value is None else value
+    mode = raw.get("analyst_mode", base["analyst_mode"])
+    if mode not in ANALYST_MODES:
+        errors.append(f"DBChat: analyst mode must be one of {', '.join(ANALYST_MODES)}.")
+        mode = base["analyst_mode"]
+    clean["analyst_mode"] = mode
+    clean["analyst"] = _clean_model(raw.get("analyst"), base["analyst"], "DBChat analyst model",
+                                    errors)
+    clean["analyst_sql_check"] = bool(raw.get("analyst_sql_check", base["analyst_sql_check"]))
+    drills = _number(raw.get("analyst_drilldowns", base["analyst_drilldowns"]),
+                     "analyst_drilldowns", int, False, errors, "DBChat: drill-downs")
+    clean["analyst_drilldowns"] = base["analyst_drilldowns"] if drills is None else drills
+    text = raw.get("semantic_model", "")
+    text = text.strip() if isinstance(text, str) else ""
+    if text:
+        from src.dbchat.analyst.semantic import ModelError, parse
+
+        try:
+            parse(text)
+        except ModelError as exc:
+            errors.append(f"DBChat: {exc}")
+            text = ""
+    clean["semantic_model"] = text
+    clean["agent_prompts"] = _clean_agent_prompts(raw.get("agent_prompts"), errors)
     return clean
 
 
+AGENT_PROMPT_MAX = 2000
+
+
+def _clean_agent_prompts(raw, errors):
+    from src.dbchat.analyst.room import AGENTS
+
+    if not isinstance(raw, dict):
+        return {}
+    clean = {}
+    for agent, text in raw.items():
+        if agent not in AGENTS:
+            errors.append(f"DBChat: unknown agent '{agent}' in the agent prompts.")
+            continue
+        text = text.strip() if isinstance(text, str) else ""
+        if len(text) > AGENT_PROMPT_MAX:
+            errors.append(f"DBChat: the {agent} prompt is longer than {AGENT_PROMPT_MAX} "
+                          "characters; it was shortened.")
+            text = text[:AGENT_PROMPT_MAX]
+        if text and text != AGENTS[agent]["focus"]:
+            clean[agent] = text
+    return clean
+
+
+ANALYST_MODES = ("auto", "always", "off")
 IMAGE_QUALITIES = ("fast", "best")
 IMAGE_CHECKERS = ("vision", "off")
 

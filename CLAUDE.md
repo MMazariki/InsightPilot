@@ -14,7 +14,9 @@ PDFs per folder, with citations), **DBChat** (`src/dbchat_page.py`,
 `src/dbchat/`: a tool-calling Ollama model queries a SQL database, default
 PostgreSQL `shop`, through the read-only MCP server
 `src/dbchat/mcp_server`; settings `settings["dbchat"]`, Admin → DBChat,
-permission `dbchat`) and **Images** (`src/images_page.py`: paint a mask
+permission `dbchat`; "why"/business-analysis questions go to the analyst
+team `src/dbchat/analyst/`: planner, code investigators, lead analyst,
+writer, critic; numbers only from `engine.py`, see the recovery guide; the **Discussion Room** tab `src/discussion_page.py` (`?view=discussion`, same permission) shows the team as a group chat with a button per agent) and **Images** (`src/images_page.py`: paint a mask
 with `src/mask_canvas.py`, then describe the change or give a picture;
 done by the local image service `imagegen/server.py` in its own Python
 3.12 env `.venv-imagegen` on 127.0.0.1:8610, diffusers on the GPU;

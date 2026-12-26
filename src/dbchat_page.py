@@ -168,6 +168,7 @@ def _schema(mcp, refresh=False):
 def _new_chat():
     st.session_state.dbchat_messages = []
     st.session_state.dbchat_model = []
+    st.session_state.dbchat_last_plan = None
 
 
 # ------------------------------------------------------------------ panels
@@ -256,8 +257,109 @@ def _editor_panel(mcp, config):
 
 # --------------------------------------------------------------------- page
 
-def _answer(question, config, mcp, history):
-    """Run the agent with live steps; returns the message to keep."""
+MODES = {"auto": "Auto", "analyst": "Analyst", "sql": "SQL"}
+MODE_HELP = ("Auto: the analyst team takes \"why\" and business-analysis questions, the "
+             "SQL agent the rest. Analyst: every question goes to the analyst team. "
+             "SQL: only the SQL agent.")
+
+
+def _mode(config):
+    if config["analyst_mode"] == "off":
+        return "sql"
+    default = "analyst" if config["analyst_mode"] == "always" else "auto"
+    return st.session_state.get("dbchat_mode") or default
+
+
+def _catalog(config):
+    """Dimension values, kept per database and semantic model."""
+
+    key = (config["database_url"], config["semantic_model"])
+    cached = st.session_state.get("dbchat_catalog")
+    if not cached or cached["key"] != key:
+        cached = {"key": key, "values": {}}
+        st.session_state.dbchat_catalog = cached
+    return cached["values"]
+
+
+def _translator(config, api_key, catalog):
+    from src import arabic, llm
+
+    block = dict(config["analyst"])
+    block["max_output_tokens"] = block.get("max_output_tokens") or service.ANALYST_MAX_TOKENS
+    _generate, chat = llm.build_callables(block, api_key)
+    names = [v for values in catalog.values() for v in values
+             if isinstance(v, str) and not v.isdigit()][:60]
+
+    def translate(question):
+        english, _notes = arabic.to_english(question, chat, block["model"], "documents",
+                                            names=names)
+        return english
+
+    return translate
+
+
+def _queue(question):
+    st.session_state.dbchat_queued = question
+
+
+def _analysis(question, config, mcp, history, schema, force):
+    """Run the analyst team; returns ``(message, handoff)``."""
+
+    from src import settings as app_settings
+    from src.dbchat.analyst import view
+    from src.dbchat.analyst.semantic import ModelError
+
+    api_key = app_settings.load_secrets().get("dbchat_analyst_api_key", "")
+    catalog = _catalog(config)
+    try:
+        team = service.make_team(config, mcp, catalog, api_key,
+                                 tables=(schema or {}).get("tables", []),
+                                 translate=_translator(config, api_key, catalog))
+    except ModelError as exc:
+        return {"role": "assistant", "kind": "analysis", "content": "", "steps": [],
+                "answer": None, "error": f"The semantic model is not usable: {exc}"}, False
+    with history:
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(question)
+        with st.chat_message("assistant", avatar=":material/groups:"):
+            status = st.status("The analyst team is working...", expanded=config["show_steps"])
+            message = view.run_live(team, question, st.session_state.get("dbchat_last_plan"),
+                                    force, status, st.empty())
+            if message["handoff"]:
+                status.update(label="A plain lookup: passed to the SQL agent", state="complete",
+                              expanded=False)
+                return message, True
+            if message["error"]:
+                status.update(label="Stopped", state="error")
+            else:
+                status.update(label=f"Done in {(message.get('ms') or 0) / 1000:.0f} s",
+                              state="complete", expanded=False)
+    if message.get("answer"):
+        st.session_state.dbchat_last_plan = message["answer"]["plan"]
+    return message, False
+
+
+def _answer(question, config, mcp, history, schema=None):
+    """Route the question to the analyst team or the SQL agent; returns the
+    message to keep."""
+
+    from src.dbchat.analyst import agents
+
+    mode = _mode(config)
+    follow_up = bool(st.session_state.get("dbchat_last_plan")) and bool(
+        re.search(r"\b(that|this|it|same|those|deeper|drill|break (?:it|that) down|"
+                  r"what about)\b", question.lower()))
+    if mode == "analyst" or (mode == "auto" and (agents.wants_analysis(question) or follow_up)):
+        message, handoff = _analysis(question, config, mcp, history, schema,
+                                     force=mode == "analyst")
+        if not handoff:
+            return message
+        return _sql_answer(question, config, mcp, history, show_question=False)
+    return _sql_answer(question, config, mcp, history)
+
+
+def _sql_answer(question, config, mcp, history, show_question=True):
+    """Run the SQL agent with live steps; returns the message to keep."""
 
     model_messages = list(st.session_state.dbchat_model)
     if not model_messages:
@@ -269,8 +371,9 @@ def _answer(question, config, mcp, history):
 
     message = {"role": "assistant", "content": "", "steps": [], "error": ""}
     with history:
-        with st.chat_message("user", avatar=":material/person:"):
-            st.markdown(question)
+        if show_question:
+            with st.chat_message("user", avatar=":material/person:"):
+                st.markdown(question)
         with st.chat_message("assistant", avatar=":material/database:"):
             status = st.status("Reading the schema...", expanded=config["show_steps"])
             text_slot = st.empty()
@@ -327,7 +430,12 @@ def render(settings, user):
     messages = st.session_state.dbchat_messages
 
     # ------------------------------------------------------------ header
-    title, new_chat = st.columns([5.8, 1], vertical_alignment="bottom")
+    title, mode_column, new_chat = st.columns([4.4, 1.6, 1], vertical_alignment="bottom")
+    with mode_column:
+        if config["analyst_mode"] != "off":
+            st.segmented_control("Answered by", list(MODES), format_func=MODES.get,
+                                 default=_mode(config), key="dbchat_mode",
+                                 label_visibility="collapsed", help=MODE_HELP)
     with title:
         label = config["database_label"] or service.display_url(config["database_url"])
         st.html('<div class="ip-card-title" style="font-size:1.25rem">Ask your '
@@ -401,6 +509,11 @@ def render(settings, user):
                 if message["role"] == "user":
                     with st.chat_message("user", avatar=":material/person:"):
                         st.markdown(message["content"])
+                elif message.get("kind") == "analysis":
+                    from src.dbchat.analyst import view
+
+                    with st.chat_message("assistant", avatar=":material/groups:"):
+                        view.render_answer(message, index, config["show_steps"], _queue)
                 else:
                     with st.chat_message("assistant", avatar=":material/database:"):
                         _render_answer(message, index, config)
@@ -414,7 +527,7 @@ def render(settings, user):
 
         if question and ready:
             messages.append({"role": "user", "content": question})
-            messages.append(_answer(question, config, mcp, history))
+            messages.append(_answer(question, config, mcp, history, schema))
             st.rerun()
 
 

@@ -318,8 +318,8 @@ action_card.init_state()
 if "view" not in st.session_state:
     requested_view = st.query_params.get("view")
     st.session_state.view = (requested_view if requested_view in
-                             ("admin", "documents", "dbchat", "images", "evaluation", "access",
-                              "alerts")
+                             ("admin", "documents", "dbchat", "discussion", "images", "evaluation",
+                              "access", "alerts")
                              else "chat")
 
 # Rebuild the agent when the saved settings or API keys change.
@@ -535,7 +535,7 @@ if st.session_state.view == "images":
     tagline = ("Change part of a picture: paint a mask, then describe the change "
                "or give a picture to put there.")
 
-if st.session_state.view == "dbchat":
+if st.session_state.view in ("dbchat", "discussion"):
     dbchat_settings = SETTINGS["dbchat"]
     pills = (
         f'<span class="ip-pill">Model · {html.escape(dbchat_settings["model"])}</span>'
@@ -545,6 +545,12 @@ if st.session_state.view == "dbchat":
     )
     tagline = ("Ask your SQL database in plain language. Every query is shown "
                "and runs read-only.")
+    if st.session_state.view == "discussion":
+        pills = (f'<span class="ip-pill">Analyst · '
+                 f'{html.escape(dbchat_settings["analyst"]["model"] or "rules only")}</span>'
+                 + pills)
+        tagline = ("The analyst team as a group chat: watch the agents work, and ask "
+                   "any of them for an opinion.")
 
 def brand_bar(user=None):
     """The blue ribbon; with ``user``, a box with the signed-in user."""
@@ -597,12 +603,12 @@ def allowed(permission):
 
 # Each page needs one of the permissions an administrator assigns.
 VIEW_PERMISSION = {"chat": "power_bi", "documents": "documents",
-                   "dbchat": "dbchat", "images": "images",
+                   "dbchat": "dbchat", "discussion": "dbchat", "images": "images",
                    "evaluation": "evaluation", "admin": "admin_settings",
                    "access": "manage_users", "alerts": "admin_settings"}
 if not allowed(VIEW_PERMISSION[st.session_state.view]):
-    usable = [v for v in ("chat", "documents", "dbchat", "images", "access", "admin", "evaluation",
-                          "alerts")
+    usable = [v for v in ("chat", "documents", "dbchat", "discussion", "images", "access", "admin",
+                          "evaluation", "alerts")
               if allowed(VIEW_PERMISSION[v])]
     if not usable:
         left, middle, right = st.columns([1, 1.25, 1])
@@ -628,6 +634,8 @@ MAIN_PAGES = [("chat", "Sales data (Power BI)", ":material/bar_chart:",
                "Ask questions answered from your PDF documents"),
               ("dbchat", "DBChat", ":material/database:",
                "Ask questions answered from the SQL database (read-only)"),
+              ("discussion", "Discussion Room", ":material/forum:",
+               "The analyst team as a group chat: ask any agent for its opinion"),
               ("images", "Images", ":material/image:",
                "Change part of a picture with a local image model")]
 ADMIN_PAGES = [("evaluation", "open_evaluation", ":material/monitoring:",
@@ -645,7 +653,7 @@ def navigation_bar():
     tabs = [page for page in MAIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     icons = [page for page in ADMIN_PAGES if allowed(VIEW_PERMISSION[page[0]])]
     with st.container(key="ip_nav"):
-        tab = 1.7 if len(tabs) < 4 else 1.45
+        tab = 1.7 if len(tabs) < 4 else 1.45 if len(tabs) == 4 else 1.25
         widths = [tab] * len(tabs) + [max(6.78 - tab * len(tabs), 0.5)] \
             + [0.42] * len(icons) + [0.42, 1.3]
         columns = st.columns(widths, vertical_alignment="center")
@@ -731,6 +739,17 @@ if st.session_state.view == "dbchat":
     from src import dbchat_page
 
     dbchat_page.render(SETTINGS, CURRENT_USER)
+    st.stop()
+
+
+# =====================================================
+# DISCUSSION ROOM (the DBChat analyst team as a group chat)
+# =====================================================
+
+if st.session_state.view == "discussion":
+    from src import discussion_page
+
+    discussion_page.render(SETTINGS, CURRENT_USER)
     st.stop()
 
 

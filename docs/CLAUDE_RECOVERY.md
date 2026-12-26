@@ -137,6 +137,84 @@ GPU (RTX 3050). Not Arabic's cost.
   `scripts/create_dbchat_sample_db.py`, scripted `FakeLLM`).
 - Needs `sqlalchemy` and `psycopg[binary]` in the venv (requirements.txt).
 
+### DBChat analyst team (`src/dbchat/analyst/`), added 2026-12-19
+Multi-agent answers to "why" and business-analysis questions (root cause
+of a revenue decline, a sudden drop in transactions, how the business is
+doing, which segment underperforms). Plain lookups stay with the SQL agent.
+- **Routing** (`dbchat_page._answer`): header control Auto / Analyst / SQL
+  (default from `settings["dbchat"]["analyst_mode"]`: auto|always|off).
+  Auto: `agents.wants_analysis()` (rules) or a follow-up of the last
+  analysis; a planner verdict of `lookup` hands back to the SQL agent.
+- **Agents** (`team.AnalystTeam.run()` yields agent/query/handoff/done
+  events): Translator (Arabic → English via `arabic.to_english`, domain
+  "documents") → Planner (rules in `agents.py` + `periods.py` decide intent,
+  measure, periods, named values; the model only fills gaps) →
+  Investigators (code, `engine.py`) → Lead analyst (model: ranks findings,
+  picks ≤ `analyst_drilldowns` drill-downs, optional one question for the
+  SQL agent) → Writer (model, JSON) → Critic (`critic.py`, code: every
+  number in the text must be in the facts; one rewrite, then unsupported
+  sentences are removed).
+- **Numbers never come from a model.** `engine.Engine` builds every query
+  from the semantic model (`semantic.py`, JSON in
+  `settings["dbchat"]["semantic_model"]`, empty = built-in shop model) and
+  runs it through the MCP `run_query` tool (read-only guarantees kept).
+  Analyses: totals, breakdown, compare (segment contributions; score =
+  deviation from proportional change), decompose (log-mean split of revenue
+  = placed orders × share not cancelled × units/order × price/unit),
+  find_changes (unusual runs vs last year × recent YoY growth, median of
+  ratios; days: same weekday of 4 weeks before).
+- A detected period (no period named) is explained against the expected
+  level: last year's same weeks × growth (`baseline_scale`).
+- Intents: explain_change / compare / trend / overview / breakdown / lookup.
+- Model: `settings["dbchat"]["analyst"]` (MODEL_DEFAULTS block; Ollama
+  `qwen2.5:7b-instruct` default, or Claude via `src/llm.py`; key secret
+  `dbchat_analyst_api_key`). Admin → DBChat → "Analyst team".
+- Any model failure falls back: rules' plan, default drill-downs
+  (`_default_drills`), plain report (`report.fallback`).
+- Tests `tests/test_dbchat_analyst.py` (SQLite demo shop, `FakeChat`).
+  Evaluation: `python -m evaluation.run_dbchat_analyst_evaluation
+  [--no-model] [--model X]` on `evaluation/dbchat_analyst_cases.json`
+  (planted causes; results in `evaluation/results/`).
+- **Discussion Room** (`src/discussion_page.py`, tab "Discussion Room",
+  `?view=discussion`, permission `dbchat`, added 2026-12-26): the same team
+  as a group chat. `room.add_event` turns team events into one message per
+  agent turn (with hand-off lines, queries attached to the agent that ran
+  them; the Writer's message becomes the answer). Side buttons, one per
+  agent in `room.AGENTS` (Planner, Investigator, Lead analyst, SQL agent,
+  Writer, Critic, Compliance, and Conclusion, which has the final word and
+  reads the last 30 messages, the others 10), call
+  `room.opinion(agent, ctx, chat, prompts=...)`: the analyst model answers
+  in the agent's persona as JSON `{message, action}` from the findings and
+  the chat; sentences with numbers the findings do not support are removed
+  (critic); no model or a failure -> rule-based opinion (`room.RULES`).
+  Each agent's instructions can be replaced in Admin -> DBChat ->
+  "Discussion Room: what each agent is told" (`settings["dbchat"]
+  ["agent_prompts"]`, {agent: text}, only non-default kept, max 2000
+  chars); the fixed rules (numbers, length, JSON, one action) stay.
+  Actions: `target` team (runs the analyst team), sql (the SQL agent,
+  `service.sql_agent_for`) or none (advice). "@Critic ..." in the chat box
+  asks one agent. State: `room_messages`, `room_answer`, `room_last_plan`.
+  Tests: `tests/test_discussion_room.py`.
+
+### DBChat demo data (rebuilt 2026-12-19)
+- `scripts/create_dbchat_sample_db.py` (seed 2026) writes the SQLite demo
+  (`data/dbchat_sample.db`) and, with `--postgres
+  postgresql://postgres@localhost:5432/shop`, replaces the PostgreSQL
+  `shop` tables (grants SELECT to `mcp_reader`). 2024-01-01 → 2026-12-18:
+  38,462 orders, 73,550 lines, 12,573 customers, 36 products, weekly
+  `marketing_spend`. Columns added: customers city/segment/
+  acquisition_channel, products unit_cost, orders channel/payment_method/
+  coupon_code, order_items unit_price.
+- Planted events (`EVENTS` in the script): Electronics stock-out
+  10 Mar-6 Apr 2025; mobile app outage 14-27 Jul 2025; Home prices +18%
+  from 1 Feb 2026; paid search cut 1 May-30 Jun 2026; competitor in
+  Germany from 1 Sep 2026; PayPal failures 9-22 Nov 2026. Plus growth,
+  seasons, weekdays and Black Friday.
+- Backup of the old 300-order `shop`:
+  `data/backups/shop_before_enrich_20261219.dump` (pg_dump -Fc; restore
+  with `L:\PostgreSQL\18\bin\pg_restore.exe -h localhost -U postgres
+  -d shop --clean`).
+
 ### Voice (`src/voice.py`)
 - whisper.cpp via `pywhispercpp`, CPU only (i5-9400F, no CUDA build).
 - Default model `medium-q5_0` (in `models/`, gitignored), language

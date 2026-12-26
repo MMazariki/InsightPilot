@@ -244,7 +244,10 @@ def test_gear_button_opens_admin_and_the_tab_returns(app):
     app.button(key="open_admin").click().run()
     assert not app.exception
     assert app.session_state.view == "admin"
-    assert [tab.label for tab in app.tabs] == [
+    from src.dbchat.analyst.room import AGENTS
+
+    # The DBChat tab has a tab per Discussion Room agent inside it.
+    assert [tab.label for tab in app.tabs if tab.label not in AGENTS] == [
         "Models", "Answer checks", "Power BI", "Interface", "Voice", "Documents", "DBChat", "Images",
         "Actions",
         "About"]
@@ -277,6 +280,26 @@ def test_saving_a_change_persists_and_applies_to_the_chat(app):
     labels = [b.label for b in app.button]
     assert "Only question?" in labels
     assert "Show gross profit by sales channel." not in labels
+
+
+def test_discussion_room_prompts_are_saved(app):
+    from src.dbchat.analyst.room import AGENTS
+
+    app.session_state.view = "admin"
+    app.run()
+    assert app.text_area(key="adm_dbc_prompt_Critic").value == AGENTS["Critic"]["focus"]
+    app.text_area(key="adm_dbc_prompt_Lead analyst").set_value(
+        "Be conservative: never name a cause without strong evidence.")
+    app.run()
+    app.button(key="adm_save").click().run()
+    assert not app.exception
+    assert app_settings.load()["dbchat"]["agent_prompts"] == {
+        "Lead analyst": "Be conservative: never name a cause without strong evidence."}
+    # Clearing the box goes back to the built-in instructions.
+    app.text_area(key="adm_dbc_prompt_Lead analyst").set_value("")
+    app.run()
+    app.button(key="adm_save").click().run()
+    assert app_settings.load()["dbchat"]["agent_prompts"] == {}
 
 
 def test_invalid_value_blocks_saving(app):

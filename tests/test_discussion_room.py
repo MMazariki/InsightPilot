@@ -1,0 +1,280 @@
+"""The Discussion Room: the analyst team as a group chat (src/dbchat/analyst/room.py
+and src/discussion_page.py). Offline, on the SQLite demo shop."""
+
+import json
+
+import pytest
+
+from src import settings as app_settings
+from src.dbchat.analyst import room, semantic
+from src.dbchat.analyst.team import AnalystTeam
+from test_dbchat_analyst import ROOT, TODAY, engine, runner, shop_db  # noqa: F401 (fixtures)
+
+
+@pytest.fixture(scope="module")
+def finished(shop_db):  # noqa: F811
+    """A rules-only team run on the recent drop: (events, answer)."""
+
+    from test_dbchat_analyst import SqliteRunner
+    from src.dbchat.analyst.engine import Engine
+
+    team = AnalystTeam(Engine(SqliteRunner(shop_db), semantic.default_model(), "sqlite"),
+                       chat=None, today=TODAY)
+    events = list(team.run("Why was there a sudden drop in transactions recently?"))
+    answer = next(e["answer"] for e in events if e["type"] == "done")
+    return events, answer
+
+
+def ctx_for(answer, messages=(), question="Why was there a sudden drop in transactions?"):
+    return room.context(question if answer else "", answer, list(messages),
+                        semantic.default_model())
+
+
+class Scripted:
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def __call__(self, messages):
+        self.calls.append(messages)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, str) else json.dumps(reply)
+
+
+# ------------------------------------------------------------ transcript
+
+def test_transcript_reads_as_a_conversation(finished):
+    events, answer = finished
+    messages = room.transcript(events)
+    speakers = [m["agent"] for m in messages]
+    # Consecutive steps of one agent are one message; no agent speaks twice in a row.
+    assert all(a != b for a, b in zip(speakers, speakers[1:]))
+    assert speakers[0] == "Planner" and speakers[-2:] == ["Writer", "Critic"]
+    investigator = messages[speakers.index("Investigator")]
+    assert investigator["lines"][0].startswith("Thanks, Planner.")
+    assert investigator["queries"], "the queries go with the agent that ran them"
+    writer = messages[-2]
+    assert writer["kind"] == "answer" and writer["markdown"] == answer["markdown"]
+    assert messages[-1]["lines"][0].startswith("Writer, I checked your draft.")
+    assert room.message_text(writer).startswith("Writer: ")
+
+
+def test_errors_become_a_team_message():
+    messages = room.transcript([{"type": "agent", "agent": "Planner", "text": "Reading"},
+                                {"type": "error", "message": "A query failed: boom"}])
+    assert messages[-1]["kind"] == "error" and messages[-1]["agent"] == "Team"
+
+
+# ------------------------------------------------------------ opinions
+
+@pytest.mark.parametrize("agent", list(room.AGENTS))
+def test_every_agent_has_a_rules_opinion(agent, finished):
+    _, answer = finished
+    before = room.opinion(agent, ctx_for(None))
+    after = room.opinion(agent, ctx_for(answer))
+    for view in (before, after):
+        assert view["text"] and view["source"] == "rules"
+        if view["action"]:
+            assert view["action"]["label"]
+            assert view["action"]["target"] in ("team", "sql", None)
+    assert before["text"] != after["text"]
+
+
+def test_rules_opinions_name_the_planted_cause(finished):
+    _, answer = finished
+    lead = room.opinion("Lead analyst", ctx_for(answer))
+    assert "Germany" in lead["text"] or "PayPal" in lead["text"]
+    sql = room.opinion("SQL agent", ctx_for(answer))
+    assert sql["action"]["target"] == "sql" and sql["action"]["question"]
+    investigator = room.opinion("Investigator", ctx_for(answer))
+    assert investigator["action"]["question"].startswith("Break down")
+
+
+def test_model_opinion_sees_the_chat_and_is_number_checked(finished):
+    events, answer = finished
+    messages = room.transcript(events)
+    real = answer["findings"][0]["summary"]
+    chat = Scripted({"message": f"I agree with the Lead analyst. {real} "
+                                "We lost 4,321,987 orders everywhere.",
+                     "action": {"label": "Check PayPal", "question": "How many PayPal orders "
+                                "were cancelled per week?", "target": "sql"}})
+    view = room.opinion("Critic", ctx_for(answer, messages), chat, request="Is it real?")
+    assert view["source"] == "model" and view["removed"] == 1
+    assert "4,321,987" not in view["text"] and "I agree" in view["text"]
+    assert view["action"] == {"label": "Check PayPal", "question": "How many PayPal orders "
+                              "were cancelled per week?", "target": "sql"}
+    system, user = chat.calls[0]
+    assert "You are the Critic" in system["content"]
+    assert "Findings:" in user["content"] and "The chat so far:" in user["content"]
+    assert "Writer: " in user["content"] and "Is it real?" in user["content"]
+
+
+def test_model_actions_are_cleaned():
+    assert room._clean_action({"label": "Cut prices", "question": None}, "Writer") == {
+        "label": "Cut prices", "question": None, "target": None}
+    assert room._clean_action({"question": "Orders per week?", "target": "x"},
+                              "SQL agent")["target"] == "sql"
+    assert room._clean_action({"label": "", "question": ""}, "Planner") is None
+    assert room._clean_action("nonsense", "Planner") is None
+
+
+def test_model_failure_falls_back_to_rules(finished):
+    _, answer = finished
+    view = room.opinion("Lead analyst", ctx_for(answer), Scripted(RuntimeError("offline")))
+    assert view["source"] == "rules" and "offline" in view["note"]
+    only_bad = Scripted({"message": "We lost 4,321,987 orders.", "action": None})
+    view = room.opinion("Writer", ctx_for(answer), only_bad)
+    assert view["source"] == "rules" and "do not support" in view["note"]
+    with pytest.raises(ValueError):
+        room.opinion("Translator", ctx_for(answer))
+
+
+# ------------------------------------------------------------ page
+
+@pytest.fixture
+def room_app(tmp_path, monkeypatch, shop_db):  # noqa: F811
+    import importlib.util
+
+    if importlib.util.find_spec("powerbi_embed_component") is None:
+        pytest.skip("powerbi_embed_component is not installed")
+    from streamlit.testing.v1 import AppTest
+
+    from conftest import sign_in
+    from src import llm
+    from src.dbchat import service
+
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(app_settings, "SETTINGS_FILE", settings_file)
+    monkeypatch.setattr(app_settings, "SECRETS_FILE", tmp_path / "secrets.bin")
+    monkeypatch.setenv("INSIGHTPILOT_AGENT", "structured")
+    monkeypatch.setattr(llm, "list_ollama_models", lambda *a, **k: ["qwen2.5:7b-instruct"])
+    monkeypatch.setattr(service, "SERVER_LOG", tmp_path / "mcp.log")
+    monkeypatch.setattr(service, "analyst_chat", lambda config, api_key="": None)
+    asked = []
+    monkeypatch.setattr(service, "sql_agent_for", lambda config, mcp: lambda q: (
+        asked.append(q) or {"content": "12 orders.", "table": {"columns": ["n"],
+                                                               "rows": [[12]]}, "error": ""}))
+    settings = app_settings.defaults()
+    settings["dbchat"]["database_url"] = f"sqlite:///{shop_db.as_posix()}"
+    settings["dbchat"]["analyst_sql_check"] = False
+    settings_file.write_text(json.dumps(settings), encoding="utf-8")
+
+    def make():
+        app = AppTest.from_file(str(ROOT / "src" / "main.py"), default_timeout=120)
+        app.query_params["view"] = "discussion"
+        return sign_in(app), asked
+
+    yield make
+    service.reset()
+
+
+def test_room_page_chat_opinions_and_actions(room_app):
+    app, asked = room_app()
+    app.run()
+    assert not app.exception
+    assert app.button(key="nav_discussion").proto.type == "primary"
+    # An agent called on before any question explains how it can help.
+    app.button(key="room_agent_critic").click().run()
+    assert not app.exception
+    assert app.session_state.room_messages[-1]["agent"] == "Critic"
+
+    app.chat_input(key="room_chat_input").set_value(
+        "Why was there a sudden drop in transactions recently?").run()
+    assert not app.exception
+    messages = app.session_state.room_messages
+    speakers = [m.get("agent") for m in messages if m["role"] == "agent"]
+    assert {"Planner", "Investigator", "Writer", "Critic"} <= set(speakers)
+    assert app.session_state.room_answer["plan"]["metric"] == "orders"
+
+    # The SQL agent suggests a check; its button runs it.
+    app.button(key="room_agent_sql_agent").click().run()
+    assert not app.exception
+    index = len(app.session_state.room_messages) - 1
+    opinion = app.session_state.room_messages[index]
+    assert opinion["kind"] == "opinion" and opinion["action"]["target"] == "sql"
+    app.button(key=f"room_act_{index}").click().run()
+    assert not app.exception
+    assert asked == [opinion["action"]["question"]]
+    assert app.session_state.room_messages[-1]["agent"] == "SQL agent"
+
+    # "@Lead analyst ..." asks one agent directly.
+    app.chat_input(key="room_chat_input").set_value("@lead analyst what do you think?").run()
+    assert not app.exception
+    user, reply = app.session_state.room_messages[-2:]
+    assert user["to"] == "Lead analyst" and reply["agent"] == "Lead analyst"
+
+    app.button(key="room_agent_compliance").click().run()
+    assert app.session_state.room_messages[-1]["agent"] == "Compliance"
+    app.button(key="room_agent_conclusion").click().run()
+    assert app.session_state.room_messages[-1]["agent"] == "Conclusion"
+
+    app.button(key="room_new_chat").click().run()
+    assert app.session_state.room_messages == [] and app.session_state.room_answer is None
+
+
+# ------------------------------------------------------------ compliance + prompts
+
+def test_compliance_flags_personal_data_and_gdpr(finished):
+    events, answer = finished
+    messages = room.transcript(events)
+    suggestion = room.new_message("SQL agent", "Let me look.", kind="opinion")
+    suggestion["action"] = {"label": "List the top customers with their emails",
+                            "question": "Which customers in Germany stopped ordering?",
+                            "target": "sql"}
+    messages.append(suggestion)
+    view = room.opinion("Compliance", ctx_for(answer, messages))
+    assert "individual customers" in view["text"]
+    assert "GDPR" in view["text"] and view["action"]["question"] is None
+    before = room.opinion("Compliance", ctx_for(None))
+    assert "privacy" in before["text"]
+
+
+def test_custom_prompt_replaces_the_built_in_one(finished):
+    _, answer = finished
+    chat = Scripted({"message": "Act now.", "action": None})
+    prompts = {"Lead analyst": "Be bold: commit to the most likely cause and push for fast "
+                               "action."}
+    room.opinion("Lead analyst", ctx_for(answer), chat, prompts=prompts)
+    system = chat.calls[0][0]["content"]
+    assert "Be bold" in system and room.AGENTS["Lead analyst"]["focus"] not in system
+    assert "Use only numbers that appear in the findings" in system   # fixed rules stay
+    assert room.instructions("Critic", prompts) == room.AGENTS["Critic"]["focus"]
+
+
+def test_agent_prompt_settings_validate():
+    long = "x" * (app_settings.AGENT_PROMPT_MAX + 5)
+    clean, errors = app_settings.validate({"dbchat": {"agent_prompts": {
+        "Lead analyst": "  Be conservative.  ", "Critic": room.AGENTS["Critic"]["focus"],
+        "Writer": "", "Nobody": "hi", "Planner": long}}})
+    prompts = clean["dbchat"]["agent_prompts"]
+    assert prompts["Lead analyst"] == "Be conservative."
+    assert "Critic" not in prompts and "Writer" not in prompts and "Nobody" not in prompts
+    assert len(prompts["Planner"]) == app_settings.AGENT_PROMPT_MAX
+    assert any("unknown agent 'Nobody'" in e for e in errors)
+    assert any("Planner prompt is longer" in e for e in errors)
+    clean, errors = app_settings.validate({})
+    assert clean["dbchat"]["agent_prompts"] == {} and not errors
+
+
+def test_conclusion_has_the_final_word(finished):
+    events, answer = finished
+    messages = room.transcript(events)
+    assert "There is nothing to conclude" in room.opinion("Conclusion", ctx_for(None))["text"]
+    for agent in ("Critic", "Compliance"):
+        message = room.new_message(agent, room.opinion(agent, ctx_for(answer, messages))["text"],
+                                   kind="opinion")
+        messages.append(message)
+    critic_action = {"label": "Compare with last year", "question": "Did orders fall a year "
+                     "earlier too?", "target": "team"}
+    messages[-2]["action"] = critic_action
+    view = room.opinion("Conclusion", ctx_for(answer, messages))
+    assert view["text"].startswith("Final word: the most likely root cause is")
+    assert "Compliance, Critic" in view["text"] and "concerns stand" in view["text"]
+    assert view["action"] == critic_action
+    # With a model it sees the whole discussion, not just the last turns.
+    chat = Scripted({"message": "I agree with the Critic.", "action": None})
+    long = messages + [room.new_message("Writer", f"note {i}", kind="opinion") for i in range(15)]
+    room.opinion("Conclusion", ctx_for(answer, long), chat)
+    assert "Compliance: " in chat.calls[0][1]["content"]

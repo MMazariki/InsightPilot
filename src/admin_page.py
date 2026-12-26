@@ -4,6 +4,7 @@ Rendered by ``src/main.py`` when the gear button is used (or the address ends
 in ``?view=admin``). Values are read from and written to ``src/settings.py``.
 """
 
+import json
 import os
 
 import streamlit as st
@@ -532,14 +533,95 @@ def _dbchat_tab(c, secrets):
                                  key=_key("dbc_editor"),
                                  help="Lets users run their own read-only queries.")
 
+    st.markdown("**Analyst team**")
+    st.caption("\"Why\" and business-analysis questions (a drop in revenue, a sudden fall in "
+               "transactions, how the business is doing) go to a team of agents: a planner, "
+               "investigators that compute every number with fixed queries, a lead analyst "
+               "that picks where to dig deeper, a writer and a critic that checks every "
+               "number. Plain lookups stay with the SQL agent above.")
+    one, two, three = st.columns(3)
+    with one:
+        modes = list(app_settings.ANALYST_MODES)
+        analyst_mode = st.selectbox(
+            "Use the analyst team", modes, index=modes.index(c["analyst_mode"]),
+            key=_key("dbc_analyst_mode"),
+            format_func={"auto": "Automatically for analysis questions",
+                         "always": "For every question",
+                         "off": "Never (SQL agent only)"}.get)
+    with two:
+        drilldowns = st.number_input(
+            "Drill-downs per question", 0, 5, int(c["analyst_drilldowns"]),
+            key=_key("dbc_drills"),
+            help="Segments the lead analyst may split further (e.g. Germany by category).")
+    with three:
+        sql_check = st.checkbox(
+            "Let the lead analyst ask the SQL agent one extra question",
+            value=c["analyst_sql_check"], key=_key("dbc_sql_check"),
+            help="For data the fixed analyses do not cover, such as marketing spend.")
+    with st.expander("Analyst model", icon=":material/psychology:"):
+        st.caption("Used by the planner, the lead analyst and the writer. The numbers never "
+                   "come from this model. With a cloud provider, the question and the "
+                   "computed findings (totals and segment figures) are sent to it; the rows "
+                   "of the database are not.")
+        analyst, analyst_key, analyst_remove = _model_editor(
+            "dbc_analyst", c["analyst"], secrets, "dbchat_analyst_api_key")
+    with st.expander("Semantic model (measures and dimensions)", icon=":material/schema:"):
+        from src.dbchat.analyst import semantic
+
+        st.caption("What the analysts may measure and slice by, as JSON: the FROM clause "
+                   "with joins, the date column, measures (SQL aggregates), ratios and "
+                   "dimensions. The built-in model fits the demo shop database; change it "
+                   "for another database.")
+        semantic_text = st.text_area(
+            "Semantic model", value=c["semantic_model"] or json.dumps(
+                semantic.DEFAULT_MODEL, indent=2), height=320, key=_key("dbc_semantic"),
+            label_visibility="collapsed")
+        try:
+            parsed = semantic.parse(semantic_text)
+            if parsed == semantic.DEFAULT_MODEL:
+                semantic_text = ""
+            st.caption(f"{len(parsed['measures'])} measures, {len(parsed.get('ratios') or {})}"
+                       f" ratios, {len(parsed['dimensions'])} dimensions.")
+        except semantic.ModelError as exc:
+            st.error(str(exc), icon=":material/error:")
+
+    with st.expander("Discussion Room: what each agent is told", icon=":material/forum:"):
+        from src.dbchat.analyst import room
+
+        st.caption("The instructions each agent follows when it is called on in the Agent "
+                   "room. Write anything: a personality, a stance (for example more "
+                   "conservative, or more willing to take risks), what to focus on, your "
+                   "company's rules. Empty = the built-in instructions. The fixed rules "
+                   "stay: only numbers from the findings, a short reply, at most one action.")
+        agent_prompts = {}
+        for tab, agent in zip(st.tabs(list(room.AGENTS)), room.AGENTS):
+            with tab:
+                st.caption(f"The {agent.lower()} {room.AGENTS[agent]['role']}.")
+                text = st.text_area(
+                    f"{agent} instructions", value=room.instructions(agent,
+                                                                     c["agent_prompts"]),
+                    height=140, key=_key(f"dbc_prompt_{agent}"),
+                    label_visibility="collapsed")
+                if text.strip() and text.strip() != room.AGENTS[agent]["focus"]:
+                    agent_prompts[agent] = text.strip()
+                    st.caption(":material/edit: Custom instructions. Clear the box to go "
+                               "back to the built-in ones.")
+
     block = {"database_url": db_url, "database_label": db_label, "ollama_url": ollama_url,
              "model": model, "temperature": temperature, "num_ctx": num_ctx,
              "keep_alive": keep_alive, "answer_timeout": answer_timeout,
              "max_tool_rounds": rounds, "rows_for_model": rows_for_model,
              "max_rows": max_rows, "query_timeout": query_timeout,
              "show_steps": show_steps, "sql_editor": sql_editor,
-             "database_notes": notes, "example_questions": examples.splitlines()}
+             "database_notes": notes, "example_questions": examples.splitlines(),
+             "analyst_mode": analyst_mode, "analyst": analyst,
+             "analyst_drilldowns": drilldowns, "analyst_sql_check": sql_check,
+             "semantic_model": semantic_text, "agent_prompts": agent_prompts}
     changes = {}
+    if analyst_remove:
+        changes["dbchat_analyst_api_key"] = ""
+    elif analyst_key:
+        changes["dbchat_analyst_api_key"] = analyst_key
     if db_password_rm:
         changes["dbchat_db_password"] = ""
     elif (db_password or "").strip():

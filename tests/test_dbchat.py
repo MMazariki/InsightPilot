@@ -68,7 +68,7 @@ def test_server_lists_describes_and_queries(mcp):
     orders = mcp.call("describe_table", {"table": "orders"})
     assert any(fk["references"] == "customers(id)" for fk in orders["foreign_keys"])
     result = mcp.call("run_query", {"sql": "SELECT COUNT(*) AS n FROM customers"})
-    assert result["columns"] == ["n"] and result["rows"] == [[60]]
+    assert result["columns"] == ["n"] and result["rows"] == [[12573]]
 
 
 def test_server_refuses_writes_and_reports_sql_errors(mcp):
@@ -97,14 +97,14 @@ def _events(agent, question="Top customer?"):
 def test_agent_runs_tools_then_answers(mcp):
     llm = FakeLLM(("", [tool_call("list_tables")]),
                   ("", [tool_call("run_query", sql="SELECT COUNT(*) AS n FROM orders")]),
-                  ("There are 300 orders.\n```sql\nSELECT COUNT(*) AS n FROM orders\n```", []))
+                  ("There are 38462 orders.\n```sql\nSELECT COUNT(*) AS n FROM orders\n```", []))
     agent = Agent(llm, mcp.call, mcp.ollama_tools())
     events, messages = _events(agent)
     kinds = [e["type"] for e in events if e["type"] != "token"]
     assert kinds == ["tool_call", "tool_result", "tool_call", "tool_result", "done"]
-    assert events[-1]["content"].startswith("There are 300 orders.")
+    assert events[-1]["content"].startswith("There are 38462 orders.")
     query = [e for e in events if e["type"] == "tool_result"][-1]
-    assert query["ok"] and query["result"]["rows"] == [[300]]
+    assert query["ok"] and query["result"]["rows"] == [[38462]]
     assert [m["role"] for m in messages[2:]] == ["assistant", "tool", "assistant", "tool",
                                                   "assistant"]
 
