@@ -270,3 +270,30 @@ def test_unreachable_database_is_explained(dbchat_app, tmp_path):
     assert not app.exception
     assert any("cannot be reached" in e.value for e in app.error)
     assert app.chat_input(key="dbchat_chat_input").proto.disabled
+
+
+def test_a_timed_out_client_is_replaced(sample_db, tmp_path, monkeypatch):
+    """After a call times out the connection may be stuck: the next page
+    load gets a new client instead of the same error until a restart."""
+
+    import asyncio
+
+    from src.dbchat import service
+    from src.dbchat.mcp_client import ToolError
+
+    monkeypatch.setattr(service, "SERVER_LOG", tmp_path / "mcp.log")
+    config = {"database_url": f"sqlite:///{sample_db.as_posix()}", "max_rows": 50,
+              "query_timeout": 5}
+    service.reset()
+    try:
+        first = service.client(config)
+        assert service.client(config) is first
+        with pytest.raises(ToolError, match="did not answer in time"):
+            first._run(asyncio.sleep(5), timeout=0.2)
+        assert first.broken
+        second = service.client(config)
+        assert second is not first and not second.broken
+        second.start()
+        assert "orders" in second.call("list_tables")["tables"]
+    finally:
+        service.reset()

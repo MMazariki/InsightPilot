@@ -68,9 +68,14 @@ def client(config, password=""):
     key = (full_url(config["database_url"], password), config["max_rows"],
            config["query_timeout"])
     with _lock:
-        if _current["key"] != key:
+        stuck = _current["client"] is not None and _current["client"].broken
+        if _current["key"] != key or stuck:
             if _current["client"] is not None:
-                _current["client"].close()
+                old = _current["client"]
+                if stuck:   # it may take a while to close: do not wait for it
+                    threading.Thread(target=old.close, daemon=True).start()
+                else:
+                    old.close()
             _current["client"] = McpClient(key[0], SERVER_LOG, max_rows=key[1],
                                            timeout_seconds=key[2])
             _current["key"] = key

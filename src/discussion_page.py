@@ -20,13 +20,15 @@ from src.dbchat import service
 from src.dbchat.analyst import room
 from src.dbchat.mcp_client import ToolError
 
-# The first questions offered: each brings in the business agents (clients,
-# compliance, cash) with a story planted in the demo data.
+# The first questions offered: a cash question (Liquidity leads), two about
+# customers (Clients lead) and a payments drop that brings in everyone; each
+# has a story planted in the demo data.
 STARTERS = (
-    "Why did revenue fall in Germany since September 2026?",
-    "Why was there a sudden drop in transactions recently?",
+    "Why did we run short of cash and draw on the credit line since September 2026?",
+    "Why did customers in Germany stop buying since September 2026, and what do they need "
+    "from us?",
+    "What are customers unhappy about since September 2026?",
     "Why did revenue from PayPal payments fall in November 2026?",
-    "What happened to Electronics sales in March 2025?",
 )
 
 # "@Agent" anywhere in a message (the @ buttons insert it at the cursor).

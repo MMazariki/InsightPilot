@@ -28,6 +28,7 @@ FORMATS = ("money", "count", "percent", "number")
 # {start} {end_next}: the period; {filters}: " AND ..." for the question's
 # filters (a signal without a condition for a filter is skipped);
 # {log_from}: 270 days before the period (decisions still in force).
+# {due_until}: 30 days after the period (payments coming due).
 _TICKETS = ("support_tickets t JOIN customers c ON c.id = t.customer_id WHERE t.opened_on >= "
             "{start} AND t.opened_on < {end_next}{filters}")
 _PAYMENTS = ("payment_attempts pa JOIN orders o ON o.id = pa.order_id JOIN customers c ON "
@@ -48,6 +49,12 @@ SIGNALS = [
      "what": "tickets about", "min_n": 10, "min_change": 5, "min_rel": 0.3,
      "sql": f"SELECT t.topic AS segment, COUNT(*) AS value FROM {_TICKETS} GROUP BY t.topic",
      "filters": _CUSTOMER},
+    {"name": "customer_requests", "label": "What customers ask for", "kind": "change",
+     "format": "count", "what": "requests for", "min_n": 8, "min_change": 5, "min_rel": 0.3,
+     "sql": "SELECT cr.request AS segment, COUNT(*) AS value FROM customer_requests cr WHERE "
+            "cr.requested_on >= {start} AND cr.requested_on < {end_next}{filters} GROUP BY "
+            "cr.request",
+     "filters": {"country": "cr.country = {value}", "category": "cr.category = {value}"}},
     {"name": "support_quality", "label": "Customer service", "kind": "change",
      "format": "number", "decimals": 1, "min_n": 20, "min_change": 0.2, "min_rel": 0.08,
      "sql": f"SELECT 'average resolution time (hours)' AS segment, AVG(t.resolution_hours) "
@@ -168,20 +175,36 @@ SIGNALS = [
             "SELECT 'highest credit line drawn', MAX(cb.credit_line_drawn), COUNT(*) FROM "
             "cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next} UNION ALL SELECT "
             "'highest PayPal reserve held', MAX(cb.paypal_reserve_held), COUNT(*) FROM "
-            "cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next}",
+            "cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next} UNION ALL SELECT "
+            "'cash at the end', cb.cash_on_hand, 1 FROM cash_balance cb WHERE cb.day = (SELECT "
+            "MAX(e.day) FROM cash_balance e WHERE e.day >= {start} AND e.day < {end_next}) "
+            "UNION ALL SELECT 'credit line left at the end', cb.credit_line_limit - "
+            "cb.credit_line_drawn, 1 FROM cash_balance cb WHERE cb.day = (SELECT MAX(e.day) "
+            "FROM cash_balance e WHERE e.day >= {start} AND e.day < {end_next})",
      "filters": {}},
     {"name": "cash_flows", "label": "Company cash flows", "kind": "change", "format": "money",
      "additive": True, "min_n": 10000, "min_change": 15000, "min_rel": 0.25, "any_filter": True,
-     "sql": "SELECT cm.category AS segment, SUM(ABS(cm.amount)) AS value FROM cash_movements cm "
+     # direction: money "in", money "out", or "financing" (the credit line).
+     "sql": "SELECT cm.category AS segment, SUM(ABS(cm.amount)) AS value, CASE WHEN "
+            "cm.category LIKE 'credit line%' THEN 'financing' WHEN SUM(cm.amount) < 0 THEN "
+            "'out' ELSE 'in' END AS direction FROM cash_movements cm "
             "WHERE cm.day >= {start} AND cm.day < {end_next} GROUP BY cm.category",
      "filters": {}},
-    {"name": "supplier_terms", "label": "Supplier payment terms", "kind": "change",
+    {"name": "supplier_terms", "label": "Days suppliers give us to pay (fewer is worse "
+     "for cash)", "kind": "change",
      "format": "number", "decimals": 0, "delta_unit": " days", "what": "average for",
      "min_n": 2, "min_change": 5,
      "sql": "SELECT si.supplier AS segment, AVG(si.terms_days) AS value, COUNT(*) AS n FROM "
             "supplier_invoices si WHERE si.invoice_on >= {start} AND si.invoice_on < "
             "{end_next}{filters} GROUP BY si.supplier",
      "filters": {"category": "si.category = {value}"}},
+    {"name": "upcoming_payments", "label": "Supplier invoices falling due",
+     "kind": "level", "format": "money", "order": "desc", "min_n": 1, "limit": 4,
+     "window": "next 30 days", "any_filter": True,
+     "sql": "SELECT si.supplier AS segment, SUM(si.amount) AS value, COUNT(*) AS n FROM "
+            "supplier_invoices si WHERE si.due_on >= {end_next} AND si.due_on < {due_until} "
+            "GROUP BY si.supplier",
+     "filters": {}},
     {"name": "supplier_late", "label": "Supplier invoices paid after the due date",
      "kind": "level", "format": "percent", "order": "desc", "min_n": 2, "report_above": 0.1,
      "sql": "SELECT si.supplier AS segment, 1.0 * SUM(CASE WHEN si.paid_on > si.due_on THEN 1 "

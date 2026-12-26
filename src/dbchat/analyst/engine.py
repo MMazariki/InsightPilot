@@ -143,7 +143,8 @@ class Engine:
 
         params = {"start": period.start.isoformat(),
                   "end_next": (period.end + timedelta(days=1)).isoformat(),
-                  "log_from": (period.start - timedelta(days=270)).isoformat()}
+                  "log_from": (period.start - timedelta(days=270)).isoformat(),
+                  "due_until": (period.end + timedelta(days=31)).isoformat()}
         conditions = []
         for i, (name, value) in enumerate(sorted((filters or {}).items())):
             condition = (spec.get("filters") or {}).get(name)
@@ -156,6 +157,7 @@ class Engine:
         sql = (spec["sql"].replace("{start}", self._date(":start"))
                .replace("{end_next}", self._date(":end_next"))
                .replace("{log_from}", self._date(":log_from"))
+               .replace("{due_until}", self._date(":due_until"))
                .replace("{filters}", "".join(f" AND {c}" for c in conditions)))
         used = {k: v for k, v in params.items() if f":{k}" in sql}
         rows, _ = self._run(sql, used, f"Signal: {spec.get('label', spec['name'])}")

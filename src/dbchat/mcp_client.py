@@ -39,6 +39,9 @@ class McpClient:
                                         name="dbchat-mcp", daemon=True)
         self._thread.start()
         self._lock = None  # created on the loop
+        # Set when a call timed out: the connection may be stuck, so
+        # service.client() replaces this client instead of reusing it.
+        self.broken = False
 
     # ------------------------------------------------------------ plumbing
     def _run(self, coroutine, timeout=None):
@@ -47,7 +50,9 @@ class McpClient:
             return future.result(timeout or self.call_timeout)
         except TimeoutError:
             future.cancel()
-            raise ToolError("The database tools did not answer in time.") from None
+            self.broken = True
+            raise ToolError("The database tools did not answer in time. The next try "
+                            "starts them again.") from None
 
     async def _start(self):
         from mcp import ClientSession, StdioServerParameters

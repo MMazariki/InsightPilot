@@ -39,6 +39,30 @@ DRIVER_KINDS = ("driver", "drill", "segment", "sql", "seasonality", "unusual", "
 HEADINGS_AR = {"**Main drivers**": "**أهم الأسباب**", "**Caveats**": "**ملاحظات**"}
 
 
+
+def _plain(rows):
+    """Signal rows as plain JSON values: numbers as floats (PostgreSQL through
+    the MCP tools gives them as text or Decimal), dates as text."""
+
+    out = []
+    for row in rows or []:
+        item = {}
+        for key, value in row.items():
+            if key in ("value", "n") and value is not None:
+                try:
+                    item[key] = float(value)
+                except (TypeError, ValueError):
+                    item[key] = None
+            elif isinstance(value, (int, float, str)) or value is None:
+                item[key] = value
+            else:
+                try:
+                    item[key] = float(value)
+                except (TypeError, ValueError):
+                    item[key] = str(value)
+        out.append(item)
+    return out
+
 class AnalystTeam:
     def __init__(self, engine, chat=None, today=None, sql_agent=None, max_drill=2,
                  sql_checks=1, tables=(), translate=None, catalog=None):
@@ -550,7 +574,8 @@ class AnalystTeam:
                 continue
             kind = "log" if spec.get("kind") == "log" else "signal"
             self._add(state, kind, spec.get("label", spec["name"]), facts[0], facts,
-                      strength=0.55 if kind == "log" else 0.5, signal=spec["name"])
+                      strength=0.55 if kind == "log" else 0.5, signal=spec["name"],
+                      rows=_plain(now), before=_plain(before))
             found.append(spec.get("label", spec["name"]))
         if skipped:
             state["notes"].append("Service data not available: " + ", ".join(skipped) + ".")
@@ -768,6 +793,8 @@ class AnalystTeam:
                      f"{report.value(model, head, r['expected'])} ({report.pct(r['gap_pct'])})."
                      for r in runs]
             self._add(state, "unusual", "Unusual weeks", facts[0], facts, strength=0.8)
+        # What customers say, compliance and cash over the same periods.
+        yield from self._signals(state, current, baseline, plan["filters"])
 
     def _breakdown(self, plan, state):
         model = self.model

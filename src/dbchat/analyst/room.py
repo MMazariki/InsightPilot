@@ -18,7 +18,7 @@ the business with nothing to run.
 
 import re
 
-from src.dbchat.analyst import agents, critic, semantic
+from src.dbchat.analyst import agents, critic, report, semantic
 from src.dbchat.analyst.periods import Period
 
 # The agents with a button, in the order of the side panel: the analysis in the
@@ -86,8 +86,8 @@ AGENTS = {
                  "goal such as \"improve the customer experience\".",
         # The action is always advice for the business, never a question to run.
         "advice_only": True,
-        "evidence": ["nps_comments", "review_comments", "tickets", "late_deliveries",
-                     "payment_failures", "nps", "ratings", "competitors"]},
+        "evidence": ["customer_requests", "nps_comments", "review_comments", "tickets",
+                     "late_deliveries", "payment_failures", "nps", "ratings", "competitors"]},
     "Compliance": {
         "group": "business",
         "icon": ":material/verified_user:",
@@ -118,8 +118,8 @@ AGENTS = {
                  "the actions the other agents suggested would affect cash. Suggest one action "
                  "to protect liquidity, and name its trade-off. Your action is that advice "
                  "(\"question\": null), never a request for more analysis.",
-        "evidence": ["cash_position", "cash_flows", "supplier_terms", "supplier_late",
-                     "late_refunds", "business_log"],
+        "evidence": ["cash_position", "cash_flows", "upcoming_payments", "supplier_terms",
+                     "supplier_late", "late_refunds", "business_log"],
         "advice_only": True},
     "Conclusion": {
         "group": "final",
@@ -326,8 +326,20 @@ def _prompt(agent, ctx, request="", prompts=None):
                          + (f" vs {baseline}" if baseline else ""))
     else:
         parts.append("No question has been asked yet.")
-    evidence = [f for name in spec.get("evidence") or [] for f in _findings(ctx)
-                if f.get("signal") == name]
+    name, lead = topic(ctx["question"])
+    sources = spec.get("evidence") or []
+    if agent == "Conclusion" and lead:
+        sources = AGENTS[lead]["evidence"]
+    evidence = [f for name_ in sources for f in _findings(ctx) if f.get("signal") == name_]
+    if lead and agent in (lead, "Conclusion"):
+        parts.append(f"This is {TOPIC_WORDS[name]}: answer it from the evidence below"
+                     + ("" if agent == lead else f" and what {lead} said")
+                     + "; the sales findings are only context.")
+    if agent == "Conclusion" and lead:
+        final = (_cash_final(ctx) if name == "cash" else _customer_final(ctx)) or {}
+        if final.get("text"):
+            parts.append("The checked facts that answer the question (build your final word "
+                         "on them):\n" + final["text"].replace("Final word: ", "", 1))
     if evidence:
         parts.append("The evidence most relevant to you:\n" + "\n".join(
             f"- {fact}" for f in evidence for fact in (f.get("facts") or [f["summary"]])[:4]))
@@ -672,6 +684,15 @@ def _signal(ctx, name):
 
 def _clients(ctx):
     drivers = [f for f in _drivers(ctx) if f.get("segment")]
+    if ctx["answer"] and topic(ctx["question"])[0] == "customers":
+        issues, needs, words = _customer_view(ctx)
+        if issues:
+            return {"text": "Speaking for the clients: what bothers us most is "
+                            + _names(issues) + "." + (f" In our words: {words}" if words else "")
+                            + (" What we ask for and need: " if asked_any(ctx) else " What we need: ")
+                    + "; ".join(needs[:4]) + ".",
+                    "action": {"label": needs[0][0].upper() + needs[0][1:], "question": None,
+                               "target": None}}
     if not drivers:
         return {"text": "We are the shop's clients. Ask the team about a drop in sales or "
                         "orders, and we will tell you how it looks from our side and which "
@@ -720,15 +741,19 @@ def _liquidity(ctx):
     points = ["Cash is under pressure." if drawn or reserve else "Cash moved, but it is not a "
               "worry yet."]
     if position:
-        points.extend(position["facts"][:3])
+        points.extend(f for f in position["facts"] if "lowest cash" in f
+                      or "credit line drawn" in f or "PayPal reserve" in f)
+    points.extend(f.split(". ")[0].replace("Business log, ", "The business log has ") + "."
+                  for f in finance[:1])
     if flows:
-        points.extend(f for f in flows["facts"] if "credit line" not in f)
+        points.extend([f for f in flows["facts"] if "credit line" not in f][:2])
     if terms:
         points.append(terms["summary"])
+    due = _signal(ctx, "upcoming_payments")
+    if due:
+        points.append(due["summary"])
     if late:
         points.append(late["summary"])
-    points.extend(f.split(". ")[0].replace("Business log, ", "The business log has ") + "."
-                  for f in finance[:2])
     if refunds:
         points.append(refunds["summary"] + " That money is still owed to customers.")
     if reserve:
@@ -742,7 +767,7 @@ def _liquidity(ctx):
                   "trade-off is slower investment")
     else:
         remedy = "Keep a cash buffer of at least two months of costs"
-    return {"text": " ".join(points[:6]),
+    return {"text": " ".join(points[:8]),
             "action": {"label": remedy, "question": None, "target": None}}
 
 
@@ -751,6 +776,11 @@ def _conclusion(ctx):
     if not ctx["answer"]:
         return {"text": "There is nothing to conclude yet. Ask the team a question, hear the "
                         "agents out, then call on me for the final word.", "action": None}
+    name = topic(ctx["question"])[0]
+    final = (_cash_final(ctx) if name == "cash" else
+             _customer_final(ctx) if name == "customers" else None)
+    if final:
+        return final
     if not drivers:
         found = _findings(ctx)
         if not found:
@@ -779,19 +809,240 @@ def _conclusion(ctx):
     return {"text": " ".join(parts), "action": action}
 
 
+# ------------------------------------------------------------ topic
+
+# What a question is about, and the agent who owns that topic: that agent
+# speaks first and the Conclusion answers from its evidence.
+TOPICS = (
+    ("cash", "Liquidity", re.compile(
+        r"\b(cash|liquidity|credit line|overdraft|afford|cash ?flow|working capital|"
+        r"run(?:ning)? (?:short|low|out)|pay (?:our |the )?suppliers|payment terms)\b",
+        re.IGNORECASE)),
+    ("customers", "Clients", re.compile(
+        r"\b(unhappy|complain\w*|complaints?|dissatisf\w*|satisf\w*|needs?|wants?|"
+        r"leav(?:e|es|ing)|churn\w*|stop(?:ped)? buying|loyal\w*|experience|nps|"
+        r"reviews?|feedback|frustrat\w*)\b", re.IGNORECASE)),
+)
+TOPIC_WORDS = {"cash": "a question about cash", "customers": "a question about what "
+               "customers think and need"}
+
+
+def topic(question):
+    """``(name, agent)`` of the question's topic, or ``(None, None)``."""
+
+    for name, agent, pattern in TOPICS:
+        if pattern.search(question or ""):
+            return name, agent
+    return None, None
+
+
+def _spec(ctx, name):
+    for spec in (ctx.get("model") or {}).get("signals") or semantic.SIGNALS:
+        if spec["name"] == name:
+            return spec
+    return {"name": name}
+
+
+def _moves(ctx, name, direction="up"):
+    """The rows of a signal with their value before: ``[(segment, now,
+    before)]``, the biggest move in ``direction`` first."""
+
+    finding = _signal(ctx, name)
+    if not finding:
+        return []
+    before = {r.get("segment"): r.get("value") for r in finding.get("before") or []}
+    rows = [(r.get("segment"), r.get("value"), before.get(r.get("segment")))
+            for r in finding.get("rows") or [] if r.get("value") is not None]
+    sign = 1 if direction == "up" else -1
+    return sorted(rows, key=lambda r: -sign * (r[1] - (r[2] or 0)))
+
+
+def _shown(ctx, name, value):
+    return report.signal_value(_spec(ctx, name), value)
+
+
+def _label(segment):
+    text = str(segment).replace("_", " ")
+    return {"paypal": "PayPal", "mobile app": "the mobile app"}.get(text, text)
+
+
+# Customer complaints: (signal, how to say it, what customers need).
+NEEDS = {
+    "delivery": "deliveries that arrive on time, or an early warning when a parcel is late",
+    "payment": "a checkout that works: fix PayPal and offer a second way to pay",
+    "price": "fair prices: match the cheaper competitors on the items they undercut",
+    "service": "faster answers from customer service",
+}
+
+
+def _customer_view(ctx):
+    """``(issues, needs, words)``: what customers are unhappy about, what they
+    need, and their own words, from the service data."""
+
+    issues, needs = [], []
+
+    def need(kind):
+        if NEEDS[kind] not in needs:
+            needs.append(NEEDS[kind])
+
+    for seg, now, before in _moves(ctx, "late_deliveries")[:1]:
+        if before is None or now > before:
+            issues.append(f"late deliveries in {_label(seg)} ({_shown(ctx, 'late_deliveries', now)}"
+                          + (f", was {_shown(ctx, 'late_deliveries', before)})"
+                             if before is not None else ")"))
+            need("delivery")
+    for seg, now, before in _moves(ctx, "payment_failures")[:1]:
+        if before is None or now > before:
+            issues.append(f"failed payments with {_label(seg)} "
+                          f"({_shown(ctx, 'payment_failures', now)}"
+                          + (f", was {_shown(ctx, 'payment_failures', before)})"
+                             if before is not None else ")"))
+            need("payment")
+    for seg, now, before in _moves(ctx, "tickets")[:2]:
+        if now > (before or 0) and "price" in str(seg).lower():
+            issues.append(f"prices ({now:,.0f} tickets about {_label(seg)}"
+                          + (f", was {before:,.0f})" if before else ")"))
+            need("price")
+    if _signal(ctx, "competitors"):
+        need("price")
+    for seg, now, before in _moves(ctx, "support_quality")[:1]:
+        if before and now > before * 1.2:
+            issues.append(f"slower customer service ({now:.1f} hours to resolve, was "
+                          f"{before:.1f})")
+            need("service")
+    # What customers ask for themselves comes first among the needs.
+    asked = [(seg, now, before) for seg, now, before in _moves(ctx, "customer_requests")
+             if now >= 8 and now > (before or 0) * 1.3][:3]
+    if asked:
+        words_of = {"delivery": "deliver", "payment": "pay", "price": "price",
+                    "service": "service"}
+        needs = [n for n in needs if not any(
+            words_of[k] in str(seg) for seg, _, _ in asked
+            for k, v in NEEDS.items() if v == n)]
+        needs[:0] = [f"{_label(seg)} ({now:,.0f} requests" + (f", was {before:,.0f})"
+                                                             if before else ", none before)")
+                     for seg, now, before in asked]
+    words = ""
+    for name in ("nps_comments", "review_comments"):
+        quotes = _signal(ctx, name)
+        if quotes:
+            words = quotes["summary"].split(": ", 1)[-1]
+            break
+    return issues, needs, words
+
+
+def asked_any(ctx):
+    return bool(_signal(ctx, "customer_requests"))
+
+
+def _customer_final(ctx):
+    issues, needs, words = _customer_view(ctx)
+    if not issues:
+        return None
+    parts = ["Final word: customers are unhappy about " + _names(issues) + "."]
+    for seg, now, before in _moves(ctx, "nps", "down")[:1]:
+        if before is not None and now < before:
+            parts.append(f"The NPS in {seg} fell to {_shown(ctx, 'nps', now)} from "
+                         f"{_shown(ctx, 'nps', before)}.")
+    if words:
+        parts.append(f"In their words: {words}")
+    parts.append(("What they ask for and need: " if asked_any(ctx) else "What they need: ")
+                 + "; ".join(needs[:4]) + ".")
+    return {"text": " ".join(parts),
+            "action": {"label": needs[0][0].upper() + needs[0][1:], "question": None,
+                       "target": None}}
+
+
+def _cash_final(ctx):
+    flows, position = _signal(ctx, "cash_flows"), _signal(ctx, "cash_position")
+    if not flows:
+        return None
+    now, before = flows.get("rows") or [], flows.get("before") or []
+
+    def total(rows, direction):
+        return sum(r.get("value") or 0 for r in rows if r.get("direction") == direction)
+
+    in_now, in_before = total(now, "in"), total(before, "in")
+    out_now, out_before = total(now, "out"), total(before, "out")
+    money = report.money
+    net, net_before = in_now - out_now, in_before - out_before
+    if net < 0:
+        lead = (f"Final word: cash got tight because more money goes out than comes in: "
+                f"{money(out_now)} went out and {money(in_now)} came in"
+                + (f", after losing {money(-net_before)} the period before."
+                   if net_before < 0 else "."))
+    elif net_before < 0:
+        lead = (f"Final word: this period's flows are positive ({money(net)} net), but the "
+                f"period before lost {money(-net_before)}, and cash has not recovered.")
+    else:
+        lead = (f"Final word: cash flows are positive in both periods ({money(net)} net now); "
+                "any squeeze comes from one-off payments.")
+    parts = [lead]
+    was = {r["segment"]: r["value"] for r in before}
+    rises = sorted(((r["value"] - was.get(r["segment"], 0), r["segment"], r["value"])
+                    for r in now if r.get("direction") == "out"), reverse=True)
+    rises = [f"{seg} {money(value)} ("
+             + (f"was {money(value - rise)})" if value - rise >= 1 else "none before)")
+             for rise, seg, value in rises[:2] if rise >= 15000]
+    if rises:
+        parts.append("The biggest increases: " + ", ".join(rises) + ".")
+    for seg, now_days, before_days in _moves(ctx, "supplier_terms", "down")[:1]:
+        if before_days and now_days < before_days:
+            parts.append(f"{seg} now gives us {now_days:.0f} days to pay instead of "
+                         f"{before_days:.0f}, so its invoices come due sooner.")
+    now_seg = {r["segment"]: r["value"] for r in now}
+    drains = [f"{r['segment']} ({money(r['value'])})" for r in before
+              if r.get("direction") == "out" and r["value"] >= 100000
+              and now_seg.get(r["segment"], 0) < r["value"] / 2]
+    if drains:
+        parts.append("The period before had already drained cash: " + ", ".join(drains)
+                     + ".")
+    log = [f for f in (_signal(ctx, "business_log") or {}).get("facts") or []
+           if "(finance)" in f and any(word in f for word in FINANCE_FIRST[:4])]
+    log.sort(key=lambda f: next(i for i, w in enumerate(FINANCE_FIRST) if w in f))
+    if log:
+        parts.append("Decisions behind it: " + "; ".join(
+            f.split(": ", 1)[-1].split(". ")[0].split(", from ")[0] for f in log[:3]) + ".")
+    held = {r.get("segment"): r.get("value") for r in (position or {}).get("rows") or []}
+    if held.get("highest credit line drawn"):
+        parts.append(f"The credit line covers the gap: up to "
+                     f"{money(held['highest credit line drawn'])} drawn.")
+    if held.get("highest PayPal reserve held"):
+        parts.append(f"PayPal holds back up to {money(held['highest PayPal reserve held'])} "
+                     "of our payouts.")
+    due = _signal(ctx, "upcoming_payments")
+    if due:
+        rows = sorted(due.get("rows") or [], key=lambda r: -r["value"])
+        left = [money(held[k]) + w for k, w in (("cash at the end", " in cash"),
+                                                  ("credit line left at the end",
+                                                   " left on the credit line"))
+                if held.get(k) is not None]
+        parts.append(f"Next: {money(sum(r['value'] for r in rows))} of supplier invoices fall "
+                     "due in the next 30 days"
+                     + (f", {money(rows[0]['value'])} of it to {rows[0]['segment']}"
+                        if rows else "")
+                     + (f", against {' and '.join(left)}." if left else "."))
+    said = [m for m in ctx["messages"] if m.get("role") == "agent"
+            and m["agent"] == "Liquidity" and m.get("action")]
+    action = said[-1]["action"] if said else _liquidity(ctx)["action"]
+    return {"text": " ".join(parts), "action": action}
+
+
 # ------------------------------------------------------------ moderation
 
 # The business agents the Planner calls on after an answer, and what makes
 # each one relevant: its own data among the findings, or a business log
 # entry in its area.
 CALLED_FOR = {
-    "Clients": ({"nps_comments", "review_comments", "tickets", "support_quality",
+    "Clients": ({"customer_requests", "nps_comments", "review_comments", "tickets",
+                 "support_quality",
                  "late_deliveries", "carriers", "payment_failures", "payment_errors", "nps",
                  "ratings", "competitors"}, ()),
     "Compliance": ({"marketing_consent", "marketing_reactions", "privacy_requests",
                     "privacy_overdue", "late_refunds", "consent"},
                    ("(privacy)", "(compliance)")),
-    "Liquidity": ({"cash_position", "cash_flows", "supplier_terms", "supplier_late"},
+    "Liquidity": ({"cash_position", "cash_flows", "supplier_terms", "supplier_late",
+                   "upcoming_payments"},
                   ("(finance)",)),
 }
 
@@ -809,6 +1060,13 @@ def wrap_up(ctx):
     log = " ".join((_signal(ctx, "business_log") or {}).get("facts") or [])
     called = [agent for agent, (signals, areas) in CALLED_FOR.items()
               if found & signals or any(area in log for area in areas)]
+    name, lead = topic(ctx["question"])
+    if lead:
+        rest = [agent for agent in called if agent != lead]
+        text = (f"The analysis is done. This is {TOPIC_WORDS[name]}, so {lead} speaks first"
+                + (f", then {_names(rest)}" if rest else "")
+                + ". Then the Conclusion has the final word.")
+        return text, [lead] + rest + ["Conclusion"]
     if called:
         text = (f"The analysis is done. {_names(called)}: what does this mean from your "
                 "side? Then the Conclusion has the final word.")

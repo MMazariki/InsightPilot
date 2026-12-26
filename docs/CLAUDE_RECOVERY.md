@@ -260,6 +260,21 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   box and keeps the text; its server callback `_mention` only runs without
   the script (AppTest). "@Agent" may appear anywhere in a message
   (`mentions()`); each named agent answers.
+  Topics (`room.topic`): a cash question (cash, credit line, afford, ...)
+  -> Liquidity speaks first and the Conclusion answers from the cash data
+  (`_cash_final`: money in/out, biggest rises, finance decisions, terms,
+  credit line, invoices due in the next 30 days vs cash and credit left);
+  a customer question (unhappy, need, complain, leaving, ...) -> Clients
+  first, Conclusion from complaints and requests (`_customer_view`,
+  `_customer_final`). The Conclusion model gets those checked facts.
+  Overview questions also read the signals. Data: `customer_requests`
+  (`requests()` in the script, stream seed + 13: what customers ask for;
+  tracking/next-day delivery in Germany, price match on Home, more payment
+  options after PayPal failures); signals `customer_requests`,
+  `upcoming_payments` ({due_until} = 30 days after the period), cash
+  position adds cash and credit line left at the end; cash_flows rows
+  carry a direction (in/out/financing); signal findings keep their rows.
+  Backup before this load: `shop_before_customer_requests_20261226.dump`.
   Every question ends with an answer (`discussion_page._answer`): after
   the team answers, the Planner calls on the business agents whose data
   is among the findings (`room.wrap_up`, `CALLED_FOR`), then the

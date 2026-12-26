@@ -490,3 +490,60 @@ def test_starter_questions_bring_in_the_business_agents(engine):  # noqa: F811
         answer = next(e["answer"] for e in events if e["type"] == "done")
         _, agents = room.wrap_up(ctx_for(answer, room.transcript(events), question))
         assert "Clients" in agents and agents[-1] == "Conclusion", question
+
+
+def test_topic_of_a_question():
+    assert room.topic("Why did we run short of cash since September?") == ("cash", "Liquidity")
+    assert room.topic("Can we afford the Black Friday stock?") == ("cash", "Liquidity")
+    assert room.topic("What are customers unhappy about?") == ("customers", "Clients")
+    assert room.topic("What do German customers need from us?") == ("customers", "Clients")
+    assert room.topic("Why did revenue fall in Q2 2026?") == (None, None)
+
+
+def _run(engine, question):  # noqa: F811
+    events = list(AnalystTeam(engine, today=TODAY).run(question, force=True))
+    answer = next(e["answer"] for e in events if e["type"] == "done")
+    return answer, room.transcript(events)
+
+
+def test_cash_question_gets_a_cash_answer(engine):  # noqa: F811
+    question = "Why did we run short of cash and draw on the credit line since September 2026?"
+    answer, messages = _run(engine, question)
+    text, agents = room.wrap_up(ctx_for(answer, messages, question))
+    assert agents[0] == "Liquidity" and agents[-1] == "Conclusion"
+    assert "question about cash, so Liquidity speaks first" in text
+    final = room.opinion("Conclusion", ctx_for(answer, messages, question))["text"]
+    assert final.startswith("Final word: cash got tight because more money goes out than "
+                            "comes in")
+    assert "Dividend of $250,000" in final and "dividend $250,000 (none before)" in final
+    assert "VoltSupply now gives us" in final and "credit line covers the gap" in final
+    assert "fall due in the next 30 days" in final and "left on the credit line" in final
+    # The model is told what the question is about and gets the cash evidence.
+    chat = Scripted({"message": "Cash is tight.", "action": None})
+    room.opinion("Conclusion", ctx_for(answer, messages, question), chat)
+    prompt = chat.calls[0][1]["content"]
+    assert "This is a question about cash" in prompt
+    assert "Company cash flows" in prompt.split("Findings:")[0]
+
+
+def test_customer_question_gets_complaints_and_requests(engine):  # noqa: F811
+    question = ("Why did customers in Germany stop buying since September 2026, and what do "
+                "they need from us?")
+    answer, messages = _run(engine, question)
+    _, agents = room.wrap_up(ctx_for(answer, messages, question))
+    assert agents[0] == "Clients"
+    clients = room.opinion("Clients", ctx_for(answer, messages, question))["text"]
+    assert clients.startswith("Speaking for the clients: what bothers us most is late "
+                              "deliveries in Germany")
+    assert "delivery tracking (" in clients and "free next-day delivery (" in clients
+    final = room.opinion("Conclusion", ctx_for(answer, messages, question))["text"]
+    assert final.startswith("Final word: customers are unhappy about")
+    assert "The NPS in Germany fell" in final and "What they ask for and need:" in final
+
+
+def test_overview_questions_read_the_service_data(engine):  # noqa: F811
+    question = "What are customers unhappy about since September 2026?"
+    answer, messages = _run(engine, question)
+    assert answer["plan"]["intent"] == "overview"
+    assert {"customer_requests", "late_deliveries"} <= {f.get("signal")
+                                                         for f in answer["findings"]}

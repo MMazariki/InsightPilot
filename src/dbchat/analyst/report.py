@@ -283,7 +283,9 @@ def signal_facts(spec, current_rows, baseline_rows, current, baseline, limit=3):
         rows = rows[:spec.get("limit", limit)]
         if not rows:
             return []
-        return [f"{spec['label']} in {current.text()}: " + ", ".join(
+        when = (f" in the 30 days after {_day_text(current.end)}"
+                if spec.get("window") == "next 30 days" else f" in {current.text()}")
+        return [f"{spec['label']}{when}: " + ", ".join(
             f"{_segment(r['segment'])} {signal_value(spec, float(r['value']))}" for r in rows)
             + "."]
     base = {str(r["segment"]): r for r in baseline_rows or []}

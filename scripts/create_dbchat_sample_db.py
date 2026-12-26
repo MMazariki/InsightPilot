@@ -259,6 +259,7 @@ def generate(seed=SEED):
             "order_items": items, "marketing_spend": spend}
     data.update(operations(data, seed))
     data.update(cashflow(data, seed))
+    data.update(requests(data, seed))
     return data
 
 
@@ -674,6 +675,65 @@ START_CASH = 140_000.0
 MIN_CASH, REPAY_ABOVE = 60_000.0, 180_000.0
 
 
+# What customers ask the shop for (surveys, chat, reviews, email): the
+# requests behind "what do customers need?". Base weights, then the events
+# move them: tracking and next-day delivery in Germany after the carrier
+# change and the competitor, price match on Home after the price rise, other
+# ways to pay after the PayPal failures, fewer loyalty requests in the UAE
+# once the loyalty pilot started.
+REQUESTS = {"easier returns": 0.20, "faster delivery": 0.13, "delivery tracking": 0.09,
+            "pay later option": 0.08, "more payment options": 0.07, "price match": 0.09,
+            "loyalty points": 0.08, "gift wrapping": 0.06, "bigger product range": 0.08,
+            "support in Arabic": 0.04, "free next-day delivery": 0.04,
+            "restock alerts": 0.04}
+REQUEST_SOURCES = {"survey": 0.35, "support chat": 0.30, "review": 0.20, "email": 0.15}
+
+
+def requests(data, seed):
+    rng = random.Random(seed + 13)      # its own stream: no other table changes
+    country = {c[0]: c[3] for c in data["customers"]}
+    category = {p[0]: p[2] for p in data["products"]}
+    first_item = {}
+    for oid, pid, _q, _u in data["order_items"]:
+        first_item.setdefault(oid, pid)
+    rows = []
+    for oid, cid, ordered, status, channel, method, _coupon in data["orders"]:
+        day = date.fromisoformat(ordered)
+        where, cat = country[cid], category.get(first_item.get(oid))
+        weights = dict(REQUESTS)
+        if where not in ("UAE", "Saudi Arabia", "Morocco"):
+            weights["support in Arabic"] = 0.0
+        if where == "Germany" and day >= EV["germany_carrier"]["start"]:
+            weights["delivery tracking"] *= 5
+            weights["faster delivery"] *= 2
+        if where == "Germany" and day >= EV["germany_competitor"]["start"]:
+            weights["free next-day delivery"] *= 6
+            weights["price match"] *= 2.5
+        if cat == "Home" and day >= EV["home_price_rise"]["start"]:
+            weights["price match"] *= 4
+        if cat == "Electronics" and active("electronics_stockout", day):
+            weights["restock alerts"] *= 8
+        if method == "paypal" and day >= EV["paypal_failures"]["start"]:
+            weights["more payment options"] *= 5
+            weights["pay later option"] *= 2.5
+        if where == "UAE" and day >= date(2026, 6, 1):
+            weights["loyalty points"] *= 0.2
+        unhappy = status == "cancelled" or (where == "Germany"
+                                            and day >= EV["germany_carrier"]["start"])
+        if rng.random() >= (0.11 if unhappy else 0.06):
+            continue
+        asked = min(END, day + timedelta(days=rng.randint(1, 20)))
+        request = rng.choices(list(weights), list(weights.values()))[0]
+        source = rng.choices(list(REQUEST_SOURCES), list(REQUEST_SOURCES.values()))[0]
+        rows.append([len(rows) + 1, asked, cid, where, source, request,
+                     cat if request in ("price match", "bigger product range",
+                                        "restock alerts") else None])
+    rows.sort(key=lambda r: r[1])
+    for number, row in enumerate(rows, 1):
+        row[0] = number
+    return {"customer_requests": [tuple(r) for r in rows]}
+
+
 def cashflow(data, seed):
     """Daily cash: receipts from the orders, refunds, supplier invoices on
     their terms, marketing, payroll, rent, shipping, fees, taxes and the
@@ -1002,6 +1062,16 @@ CREATE TABLE supplier_invoices (
     amount {money} NOT NULL,
     note TEXT
 );
+CREATE TABLE customer_requests (
+    id INTEGER PRIMARY KEY,
+    requested_on DATE NOT NULL,
+    customer_id INTEGER NOT NULL REFERENCES customers(id),
+    country TEXT NOT NULL,
+    source TEXT NOT NULL,
+    request TEXT NOT NULL,
+    category TEXT
+);
+CREATE INDEX idx_requests_day ON customer_requests(requested_on);
 CREATE INDEX idx_orders_customer ON orders(customer_id);
 CREATE INDEX idx_cash_day ON cash_movements(day);
 CREATE INDEX idx_sends_date ON marketing_sends(sent_on);
@@ -1023,7 +1093,7 @@ ORDER = ["customers", "products", "orders", "order_items", "marketing_spend",
          "payment_attempts", "shipments", "support_tickets", "product_reviews",
          "nps_responses", "competitor_prices", "stock_levels", "business_log",
          "marketing_sends", "privacy_requests", "refunds", "cash_movements", "cash_balance",
-         "supplier_invoices"]
+         "supplier_invoices", "customer_requests"]
 
 
 def write_sqlite(data, path):

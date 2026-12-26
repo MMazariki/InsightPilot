@@ -724,3 +724,44 @@ def test_money_signal_facts():
     assert facts[0].endswith("dividend: $250,000 in 1 Sep - 18 Dec 2026 vs $0 in 1 May - 18 "
                              "Aug 2026 (none before).")
     assert any("payroll: $0" in f for f in facts)
+
+
+def test_customer_requests_tell_what_customers_need(runner):
+    def count(where):
+        return runner("SELECT COUNT(*) FROM customer_requests WHERE " + where, {}, 5)["rows"][0][0]
+
+    # Germany asks for tracking after the carrier change, next-day delivery after the competitor.
+    assert count("country = 'Germany' AND request = 'delivery tracking' AND requested_on "
+                 ">= '2026-09-01'") > 3 * max(1, count(
+                     "country = 'Germany' AND request = 'delivery tracking' AND requested_on "
+                     "BETWEEN '2026-05-01' AND '2026-08-14'"))
+    assert count("request = 'free next-day delivery' AND country = 'Germany' AND "
+                 "requested_on >= '2026-09-01'") > 5
+    assert count("request = 'support in Arabic' AND country NOT IN ('UAE', 'Saudi Arabia', "
+                 "'Morocco')") == 0
+    # Home price match requests per Home order, before and after the 18% price rise.
+
+    def per_order(start, end):
+        asked = count(f"category = 'Home' AND request = 'price match' AND requested_on >= "
+                      f"'{start}' AND requested_on < '{end}'")
+        orders = runner("SELECT COUNT(DISTINCT o.id) FROM orders o JOIN order_items oi ON "
+                        "oi.order_id = o.id JOIN products p ON p.id = oi.product_id WHERE "
+                        f"p.category = 'Home' AND o.ordered_on >= '{start}' AND o.ordered_on "
+                        f"< '{end}'", {}, 5)["rows"][0][0]
+        return asked / orders
+
+    assert per_order("2026-02-01", "2026-12-19") > 2 * per_order("2025-02-01", "2026-02-01")
+
+
+def test_signal_rows_are_numbers_even_from_text():
+    """PostgreSQL through the MCP tools gives numbers as text."""
+    from decimal import Decimal
+
+    from src.dbchat.analyst.team import _plain
+
+    rows = _plain([{"segment": "Germany", "value": "32.8", "n": "61"},
+                   {"segment": "USA", "value": Decimal("4.5"), "n": None, "day": date(2026, 9, 1)},
+                   {"segment": "x", "value": "n/a"}])
+    assert rows == [{"segment": "Germany", "value": 32.8, "n": 61.0},
+                    {"segment": "USA", "value": 4.5, "n": None, "day": "2026-09-01"},
+                    {"segment": "x", "value": None}]
