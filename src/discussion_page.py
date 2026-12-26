@@ -11,6 +11,7 @@ action; a suggested question runs with one click. "@Critic ..." in the chat
 box asks one agent directly. The logic is in ``src/dbchat/analyst/room.py``.
 """
 
+import json
 import re
 
 import streamlit as st
@@ -19,8 +20,79 @@ from src.dbchat import service
 from src.dbchat.analyst import room
 from src.dbchat.mcp_client import ToolError
 
-MENTION = re.compile(r"^\s*@(" + "|".join(re.escape(a) for a in room.AGENTS) + r")\b[\s,:]*",
+# "@Agent" anywhere in a message (the @ buttons insert it at the cursor).
+MENTION = re.compile(r"@(" + "|".join(re.escape(a) for a in room.AGENTS) + r")\b[\s,:]*",
                      re.IGNORECASE)
+
+
+def mentions(typed):
+    """``(agents, request)``: the agents named with @ in ``typed``, in order and
+    once each, and the message for them: the mentions it starts with are
+    dropped ("@Critic: is this right?"), later ones keep the name ("why did
+    @Writer say that?" -> "why did Writer say that?")."""
+
+    def name(match):
+        return next(a for a in room.AGENTS if a.lower() == match.group(1).lower())
+
+    agents = []
+    for match in MENTION.finditer(typed):
+        if name(match) not in agents:
+            agents.append(name(match))
+    request = typed.strip()
+    while (lead := MENTION.match(request)) is not None:
+        request = request[lead.end():].lstrip(" ,:")
+    request = MENTION.sub(lambda m: name(m) + m.group(0)[len(m.group(1)) + 1:], request)
+    return agents, re.sub(r"\s+", " ", request).strip()
+
+
+# The @ buttons work in the browser: they write "@Agent " where the cursor is
+# in the chat box and keep what is written. The button's server callback
+# (_mention) only runs where the script cannot (tests).
+MENTION_SCRIPT = """<script>(function () {
+  var names = %s;
+  window.ipRoomNames = names;
+  if (window.ipRoomMention) return;
+  window.ipRoomMention = true;
+  var caret = null;
+  function box() { return document.querySelector('.st-key-room_chat_input textarea'); }
+  function remember() {
+    var t = box();
+    if (t && document.activeElement === t) caret = [t.selectionStart, t.selectionEnd];
+  }
+  document.addEventListener('selectionchange', remember);
+  document.addEventListener('keyup', remember, true);
+  function holder(e) {
+    var h = e.target.closest && e.target.closest('[class*="st-key-room_at_"]');
+    if (!h) return null;
+    var b = h.querySelector('button');
+    return b && !b.disabled ? h : null;
+  }
+  // Keep the focus (and cursor) in the chat box when the @ is pressed.
+  document.addEventListener('mousedown', function (e) {
+    if (holder(e) && box()) e.preventDefault();
+  }, true);
+  document.addEventListener('click', function (e) {
+    var h = holder(e), t = box();
+    if (!h || !t) return;
+    var key = Array.prototype.find.call(h.classList, function (c) {
+      return c.indexOf('st-key-room_at_') === 0; });
+    var agent = window.ipRoomNames[key.slice('st-key-room_at_'.length)];
+    if (!agent) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    var value = t.value, start = value.length, end = value.length;
+    if (caret && caret[0] <= value.length) { start = caret[0]; end = Math.min(caret[1], value.length); }
+    var before = value.slice(0, start), after = value.slice(end);
+    var text = (before && !/\\s$/.test(before) ? ' ' : '') + '@' + agent +
+               (/^\\s/.test(after) ? '' : ' ');
+    var setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(t, before + text + after);
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    var at = before.length + text.length;
+    t.focus();
+    t.setSelectionRange(at, at);
+    caret = [at, at];
+  }, true);
+})();</script>"""
 
 
 def _state():
@@ -43,7 +115,8 @@ def _call(agent):
 
 
 def _mention(agent):
-    """Put "@Agent " in the chat box, ready for the user's question (not sent)."""
+    """Without the browser script (tests): put "@Agent " in the chat box,
+    ready for the user's question (not sent)."""
 
     st.session_state.room_chat_input = f"@{agent} "
 
@@ -291,8 +364,11 @@ def _side_panel(ready):
                       on_click=_mention, args=(agent,))
     st.caption("They talk about the last question the team answered."
                if has_answer else "No question yet: they will tell you how they can help.")
-    st.caption("Tip: the @ button next to an agent starts a message to it "
-               "(\"@Critic ...\") in the chat box.")
+    st.caption("Tip: the @ in an agent's button writes \"@Agent\" where the cursor is "
+               "in the chat box; the agents you name answer your message.")
+    st.html(MENTION_SCRIPT % json.dumps(
+        {agent.replace(" ", "_").lower(): agent for agent in room.AGENTS}),
+        unsafe_allow_javascript=True)
 
 
 def render(settings, user):
@@ -360,18 +436,18 @@ def render(settings, user):
         if not ready:
             return
         if typed:
-            mention = MENTION.match(typed)
-            if mention:
-                agent = next(a for a in room.AGENTS if a.lower() == mention.group(1).lower())
-                request = typed[mention.end():].strip()
-                messages.append({"role": "user", "content": request or typed, "to": agent})
+            agents, request = mentions(typed)
+            if agents:
+                messages.append({"role": "user", "content": request or typed,
+                                 "to": ", ".join(agents)})
                 with history:
                     _render(messages[-1], "typed", live=True)
-                called = {"agent": agent, "request": request}
+                called = [{"agent": agent, "request": request} for agent in agents]
             else:
                 queued = {"question": typed, "target": "team"}
         if called:
-            _opinion(called["agent"], called.get("request") or "", config, history)
+            for call in called if isinstance(called, list) else [called]:
+                _opinion(call["agent"], call.get("request") or "", config, history)
             st.rerun()
         if queued:
             to = "SQL agent" if queued["target"] == "sql" else None

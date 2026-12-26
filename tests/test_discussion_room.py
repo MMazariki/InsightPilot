@@ -216,6 +216,13 @@ def test_room_page_chat_opinions_and_actions(room_app):
     assert not app.exception
     user, reply = app.session_state.room_messages[-2:]
     assert user["to"] == "Lead analyst" and reply["agent"] == "Lead analyst"
+    # A mention inside the message works too; each named agent answers.
+    app.chat_input(key="room_chat_input").set_value(
+        "do you agree with @Writer, @critic?").run()
+    assert not app.exception
+    user, first, second = app.session_state.room_messages[-3:]
+    assert user["to"] == "Writer, Critic" and user["content"] == "do you agree with Writer, Critic?"
+    assert (first["agent"], second["agent"]) == ("Writer", "Critic")
 
     app.button(key="room_agent_compliance").click().run()
     assert app.session_state.room_messages[-1]["agent"] == "Compliance"
@@ -460,3 +467,15 @@ def test_planner_hands_over_when_the_analysis_fails(room_app, monkeypatch):
     last = app.session_state.room_messages[-1]
     assert last["agent"] == "Planner" and "database is locked" in last["lines"][0]
     assert "Ask again with a measure" in last["lines"][0]
+
+
+def test_mentions_anywhere_in_the_message():
+    from src.discussion_page import MENTION_SCRIPT, mentions
+
+    assert mentions("@Critic: is this right?") == (["Critic"], "is this right?")
+    assert mentions("why did @lead analyst and @Critic say that?") == (
+        ["Lead analyst", "Critic"], "why did Lead analyst and Critic say that?")
+    assert mentions("@Critic @Writer @critic agree?") == (["Critic", "Writer"], "agree?")
+    assert mentions("revenue in Germany") == ([], "revenue in Germany")
+    # The browser script inserts at the cursor and keeps the text around it.
+    assert "selectionStart" in MENTION_SCRIPT and "before + text + after" in MENTION_SCRIPT

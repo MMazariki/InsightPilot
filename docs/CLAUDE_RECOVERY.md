@@ -255,6 +255,11 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   final word (Conclusion): `AGENTS[...]["group"]`, `room.GROUPS`.
   Backups before the 2026-12-26 loads: `shop_before_service_data_`,
   `shop_before_compliance_data_`, `shop_before_cash_data_20261226.dump`.
+  The @ in each agent's button runs in the browser (`MENTION_SCRIPT`,
+  st.html with JavaScript): it inserts "@Agent " at the cursor in the chat
+  box and keeps the text; its server callback `_mention` only runs without
+  the script (AppTest). "@Agent" may appear anywhere in a message
+  (`mentions()`); each named agent answers.
   Every question ends with an answer (`discussion_page._answer`): after
   the team answers, the Planner calls on the business agents whose data
   is among the findings (`room.wrap_up`, `CALLED_FOR`), then the
