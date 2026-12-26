@@ -748,9 +748,17 @@ def _liquidity(ctx):
 
 def _conclusion(ctx):
     drivers = _drivers(ctx)
-    if not drivers:
+    if not ctx["answer"]:
         return {"text": "There is nothing to conclude yet. Ask the team a question, hear the "
                         "agents out, then call on me for the final word.", "action": None}
+    if not drivers:
+        found = _findings(ctx)
+        if not found:
+            return {"text": "Final word: the team found no data that answers this question. "
+                            "Ask again with a measure and a period, for example \"revenue by "
+                            "month in 2026\".", "action": None}
+        return {"text": f"Final word: {found[0]['summary']} There is no change to explain "
+                        "here, so that is the answer.", "action": None}
     top = drivers[0]
     sure = "fairly sure" if top["strength"] >= 0.5 else "not yet sure"
     said = [m for m in ctx["messages"] if m.get("role") == "agent" and m["kind"] == "opinion"]
@@ -769,6 +777,60 @@ def _conclusion(ctx):
              f"How has {_metric_label(ctx)} in {top['segment']} developed over the last "
              "12 months?") if top.get("segment") else None)
     return {"text": " ".join(parts), "action": action}
+
+
+# ------------------------------------------------------------ moderation
+
+# The business agents the Planner calls on after an answer, and what makes
+# each one relevant: its own data among the findings, or a business log
+# entry in its area.
+CALLED_FOR = {
+    "Clients": ({"nps_comments", "review_comments", "tickets", "support_quality",
+                 "late_deliveries", "carriers", "payment_failures", "payment_errors", "nps",
+                 "ratings", "competitors"}, ()),
+    "Compliance": ({"marketing_consent", "marketing_reactions", "privacy_requests",
+                    "privacy_overdue", "late_refunds", "consent"},
+                   ("(privacy)", "(compliance)")),
+    "Liquidity": ({"cash_position", "cash_flows", "supplier_terms", "supplier_late"},
+                  ("(finance)",)),
+}
+
+
+def _names(agents):
+    return agents[0] if len(agents) == 1 else ", ".join(agents[:-1]) + " and " + agents[-1]
+
+
+def wrap_up(ctx):
+    """``(planner_text, agents)``: once the team has answered, the Planner
+    calls on the business agents with something to say, then the Conclusion,
+    so that every question ends with a final word."""
+
+    found = {f.get("signal") for f in _findings(ctx)}
+    log = " ".join((_signal(ctx, "business_log") or {}).get("facts") or [])
+    called = [agent for agent, (signals, areas) in CALLED_FOR.items()
+              if found & signals or any(area in log for area in areas)]
+    if called:
+        text = (f"The analysis is done. {_names(called)}: what does this mean from your "
+                "side? Then the Conclusion has the final word.")
+    else:
+        text = ("The analysis is done, and the clients, compliance and cash data show "
+                "nothing for this question. Conclusion, the final word please.")
+    return text, called + ["Conclusion"]
+
+
+def rescue(problem):
+    """The Planner's words when the analysis could not finish."""
+
+    return (f"The analysis could not finish ({problem.rstrip('.')}). I am giving the "
+            "question to the SQL agent instead.")
+
+
+def give_up(problem):
+    """The Planner's last word when no agent could answer."""
+
+    return ("Neither the analysis nor the SQL agent could answer this: "
+            f"{problem.rstrip('.')}. Ask again with a measure, a period and, if you like, a "
+            "segment, for example \"revenue by country in Q3 2026\".")
 
 
 RULES = {"Planner": _planner, "Investigator": _investigator, "Lead analyst": _lead,

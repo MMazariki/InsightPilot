@@ -255,6 +255,13 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   final word (Conclusion): `AGENTS[...]["group"]`, `room.GROUPS`.
   Backups before the 2026-12-26 loads: `shop_before_service_data_`,
   `shop_before_compliance_data_`, `shop_before_cash_data_20261226.dump`.
+  Every question ends with an answer (`discussion_page._answer`): after
+  the team answers, the Planner calls on the business agents whose data
+  is among the findings (`room.wrap_up`, `CALLED_FOR`), then the
+  Conclusion. If the analysis fails the Planner hands the question to the
+  SQL agent (`room.rescue`); if that fails too, the Planner says why and
+  how to ask again (`room.give_up`). With qwen 7B the wrap-up adds about
+  15-20 s per agent (73 s for four on the Germany question).
   Backup before this load:
   `data/backups/shop_before_service_data_20261226.dump`.
 - Backup of the old 300-order `shop`:

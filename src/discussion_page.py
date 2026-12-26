@@ -140,9 +140,7 @@ def _team_run(question, config, mcp, schema, history):
                                  tables=(schema or {}).get("tables", []),
                                  translate=dbchat_page._translator(config, api_key, catalog))
     except ModelError as exc:
-        messages.append(room.new_message("Team", f"The semantic model is not usable: {exc}",
-                                         kind="error"))
-        return
+        return None, f"the semantic model is not usable: {exc}"
     slots = {}
     answer = None
     with history:
@@ -161,24 +159,70 @@ def _team_run(question, config, mcp, schema, history):
         st.session_state.room_answer = answer
         st.session_state.room_question = question
         st.session_state.room_last_plan = answer["plan"]
+        return answer, ""
+    errors = [m for m in messages if m.get("kind") == "error"]
+    return None, (errors[-1]["lines"][0] if errors else "the team gave no answer")
+
+
+def _say(agent, text, history):
+    """Post one message from ``agent`` and show it at once."""
+
+    message = room.new_message(agent, text)
+    st.session_state.room_messages.append(message)
+    with history:
+        _render(message, f"say{len(st.session_state.room_messages)}", live=True)
+
+
+def _answer(question, config, mcp, schema, history):
+    """The whole discussion of one question; it always ends with an answer.
+    The team works; the Planner calls on the business agents with something
+    to say and then the Conclusion. If the analysis fails, the SQL agent
+    tries; if that fails too, the Planner says why and how to ask again."""
+
+    answer, problem = _team_run(question, config, mcp, schema, history)
+    if answer:
+        ctx = room.context(question, answer, st.session_state.room_messages, None)
+        text, agents = room.wrap_up(ctx)
+        _say("Planner", text, history)
+        for agent in agents:
+            _opinion(agent, "", config, history)
+        return
+    _say("Planner", room.rescue(problem), history)
+    problem = _sql_run(question, config, mcp, history)
+    if problem:
+        _say("Planner", room.give_up(problem), history)
 
 
 def _sql_run(question, config, mcp, history):
+    """Returns "" when the SQL agent answered, else what went wrong."""
+
     messages = st.session_state.room_messages
-    with history, st.chat_message("assistant", avatar=room.ICONS["SQL agent"]):
+    slot = history.empty()
+    with slot.container(), st.chat_message("assistant", avatar=room.ICONS["SQL agent"]):
         st.markdown("**SQL agent**")
         with st.spinner("Writing and running SQL..."):
             try:
                 result = service.sql_agent_for(config, mcp)(question)
             except ToolError as exc:
                 result = {"content": "", "table": None, "error": str(exc)}
+            except Exception as exc:
+                result = {"content": "", "table": None,
+                          "error": f"{type(exc).__name__}: {exc}"}
     if result.get("error") and not result.get("content"):
-        messages.append(room.new_message("Team", f"The SQL agent stopped: {result['error']}",
-                                         kind="error"))
-        return
-    message = room.new_message("SQL agent", result.get("content") or "No answer.", kind="sql")
-    message["table"] = result.get("table")
+        message = room.new_message("Team", f"The SQL agent stopped: {result['error']}",
+                                   kind="error")
+        problem = f"the SQL agent stopped: {result['error']}"
+    elif not result.get("content") and not result.get("table"):
+        message = room.new_message("Team", "The SQL agent found no answer.", kind="error")
+        problem = "the SQL agent found no answer"
+    else:
+        message = room.new_message("SQL agent", result.get("content") or "", kind="sql")
+        message["table"] = result.get("table")
+        problem = ""
     messages.append(message)
+    with slot.container():
+        _render(message, f"sql{len(messages)}", live=True)
+    return problem
 
 
 def _opinion(agent, request, config, history):
@@ -196,7 +240,8 @@ def _opinion(agent, request, config, history):
     chat = service.analyst_chat(config, api_key) if config["analyst"].get("model") else None
     ctx = room.context(st.session_state.room_question, st.session_state.room_answer,
                        messages, model)
-    with history, st.chat_message("assistant", avatar=room.ICONS[agent]):
+    slot = history.empty()
+    with slot.container(), st.chat_message("assistant", avatar=room.ICONS[agent]):
         st.markdown(f"**{agent}**")
         with st.spinner("Thinking..."):
             view = room.opinion(agent, ctx, chat, request=request,
@@ -214,6 +259,8 @@ def _opinion(agent, request, config, history):
                      "findings do not support.")
     message["note"] = " ".join(notes)
     messages.append(message)
+    with slot.container():
+        _render(message, f"opinion{len(messages)}", live=True)
 
 
 # ------------------------------------------------------------ page
@@ -332,7 +379,9 @@ def render(settings, user):
             with history:
                 _render(messages[-1], "queued", live=True)
             if queued["target"] == "sql":
-                _sql_run(queued["question"], config, mcp, history)
+                problem = _sql_run(queued["question"], config, mcp, history)
+                if problem:
+                    _say("Planner", room.give_up(problem), history)
             else:
-                _team_run(queued["question"], config, mcp, schema, history)
+                _answer(queued["question"], config, mcp, schema, history)
             st.rerun()

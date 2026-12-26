@@ -187,6 +187,11 @@ def test_room_page_chat_opinions_and_actions(room_app):
     speakers = [m.get("agent") for m in messages if m["role"] == "agent"]
     assert {"Planner", "Investigator", "Writer", "Critic"} <= set(speakers)
     assert app.session_state.room_answer["plan"]["metric"] == "orders"
+    # The Planner calls on the agents with something to say; the Conclusion closes.
+    closing = [m for m in messages if m["role"] == "agent"]
+    assert closing[-1]["agent"] == "Conclusion" and closing[-1]["kind"] == "opinion"
+    assert any(m["agent"] == "Planner" and "final word" in " ".join(m["lines"])
+               for m in closing)
 
     # The SQL agent suggests a check; its button runs it.
     app.button(key="room_agent_sql_agent").click().run()
@@ -401,3 +406,57 @@ def test_buttons_follow_the_work_then_business_then_final_word():
     groups = [spec["group"] for spec in room.AGENTS.values()]
     assert groups == sorted(groups, key=["analysis", "business", "final"].index)
     assert set(groups) == set(room.GROUPS)
+
+
+
+def test_planner_calls_the_relevant_agents_then_the_conclusion(engine):  # noqa: F811
+    def wrap(question):
+        events = list(AnalystTeam(engine, today=TODAY).run(question, force=True))
+        answer = next(e["answer"] for e in events if e["type"] == "done")
+        return room.wrap_up(ctx_for(answer, room.transcript(events)))
+
+    text, agents = wrap("Why did revenue fall in Germany since September 2026?")
+    assert agents == ["Clients", "Compliance", "Liquidity", "Conclusion"]
+    assert text.startswith("The analysis is done. Clients, Compliance and Liquidity:")
+    text, agents = wrap("What was revenue by month in 2024?")
+    assert agents[-1] == "Conclusion"
+
+
+def test_conclusion_always_answers_once_the_team_has(finished):
+    finished = finished[1]
+    quiet = dict(finished, findings=[{"id": "F1", "kind": "headline", "title": "Revenue",
+                                      "summary": "Revenue was $1,000 in 2024.", "facts": [],
+                                      "strength": 1.0}])
+    view = room.opinion("Conclusion", ctx_for(quiet))
+    assert view["text"].startswith("Final word: Revenue was $1,000 in 2024.")
+    view = room.opinion("Conclusion", ctx_for(dict(finished, findings=[])))
+    assert view["text"].startswith("Final word: the team found no data")
+    assert "nothing to conclude yet" in room.opinion("Conclusion", ctx_for(None))["text"]
+
+
+def test_planner_hands_over_when_the_analysis_fails(room_app, monkeypatch):
+    from src.dbchat import service
+
+    class Broken:
+        def run(self, question, previous=None, force=False):
+            yield {"type": "agent", "agent": "Planner", "text": "Reading the question"}
+            yield {"type": "error", "message": "A query failed: no such table"}
+
+    monkeypatch.setattr(service, "make_team", lambda *a, **k: Broken())
+    app, asked = room_app()
+    app.run()
+    app.chat_input(key="room_chat_input").set_value("How many orders?").run()
+    assert not app.exception
+    messages = app.session_state.room_messages
+    planner = [m for m in messages if m.get("agent") == "Planner"][-1]
+    assert "giving the question to the SQL agent" in planner["lines"][0]
+    assert asked == ["How many orders?"] and messages[-1]["agent"] == "SQL agent"
+
+    # The SQL agent fails too: the Planner still ends the conversation.
+    monkeypatch.setattr(service, "sql_agent_for", lambda config, mcp: lambda q: {
+        "content": "", "table": None, "error": "database is locked"})
+    app.chat_input(key="room_chat_input").set_value("How many orders?").run()
+    assert not app.exception
+    last = app.session_state.room_messages[-1]
+    assert last["agent"] == "Planner" and "database is locked" in last["lines"][0]
+    assert "Ask again with a measure" in last["lines"][0]
