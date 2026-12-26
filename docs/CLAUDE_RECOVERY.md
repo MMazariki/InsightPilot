@@ -211,6 +211,34 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   from 1 Feb 2026; paid search cut 1 May-30 Jun 2026; competitor in
   Germany from 1 Sep 2026; PayPal failures 9-22 Nov 2026. Plus growth,
   seasons, weekdays and Black Friday.
+- Service data (added 2026-12-26, own random stream `seed + 7`, so the
+  sales tables are unchanged): `customers.marketing_opt_in` (EU ~45%,
+  others ~65%), `payment_attempts` (error codes; PP-TIMEOUT/PP-5XX only in
+  the PayPal failure), `shipments` (carrier per country; Germany switched
+  Rheinpost -> ParcelOne on 15 Aug 2026: late deliveries ~5% -> ~29%,
+  event `germany_carrier`, no effect on order counts), `support_tickets`
+  (topics, resolution hours slower under load, satisfaction),
+  `product_reviews`, `nps_responses` (comments; Germany mentions the
+  competitor Nordkauf), `competitor_prices` (their price as % of ours),
+  `stock_levels` (weekly), `business_log` (19 incidents/decisions/news,
+  some with no effect). The analyst team reads them through the semantic
+  model's `signals` (semantic.SIGNALS; `engine.signal`, `report.
+  signal_facts`, `team._signals`: findings of kind signal/log, compared
+  over the same periods; a signal that cannot apply the question's
+  filter is skipped, a failing one noted). Compliance records:
+  `marketing_sends` (weekly newsletter sample + Black Friday SMS, consent
+  at send time; Germany win-back email 12-16 Oct 2026 to all past German
+  customers, ~54% without consent -> unsubscribes, complaints, objection
+  and erasure requests), `privacy_requests` (30-day `due_on`; backlog
+  Oct-Dec 2026, ~half late), `refunds` (14-day `due_on`; failed PayPal
+  checkouts that took money refunded in 15-40 days), and business-log
+  entries for the campaign, an email list shared with an agency without
+  a DPA, the refund backlog and a data protection authority letter. The
+  Compliance agent's rules read signals marketing_consent, late_refunds,
+  privacy_overdue and the privacy/compliance log entries. Day ranges
+  ("9-22 November 2026", "same days last year") are read by `periods`.
+  Backup before this load:
+  `data/backups/shop_before_service_data_20261226.dump`.
 - Backup of the old 300-order `shop`:
   `data/backups/shop_before_enrich_20261219.dump` (pg_dump -Fc; restore
   with `L:\PostgreSQL\18\bin\pg_restore.exe -h localhost -U postgres

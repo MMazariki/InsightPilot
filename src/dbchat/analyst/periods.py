@@ -217,6 +217,27 @@ def _mentions(text, today):
         add(m, Period(start, today, f"since {calendar.month_name[number]} {start.year}"),
             "since")
     taken = [(pos, pos + 30) for pos, _, kind in found if kind == "since"]
+    # Day ranges: "9 and 22 november 2026", "9-22 nov", "november 9 to 22, 2026".
+    day = r"(\d{1,2})(?:st|nd|rd|th)?"
+    joiner = r"\s*(?:and|to|until|through|-|–)\s*"
+    for pattern, order in ((rf"\b{day}{joiner}{day}\s+(?:of\s+)?({MONTH_RE})\.?"
+                            rf"(?:,?\s+(20\d\d))?\b", (0, 1, 2, 3)),
+                           (rf"\b({MONTH_RE})\.?\s+{day}{joiner}{day}(?:,?\s+(20\d\d))?\b",
+                            (1, 2, 0, 3))):
+        for m in re.finditer(pattern, text):
+            groups = m.groups()
+            first_day, last_day, name, year = (groups[i] for i in order)
+            number = MONTHS[name]
+            whole = month(int(year), number) if year else _latest_month(number, today)
+            try:
+                period = Period(whole.start.replace(day=int(first_day)),
+                                whole.start.replace(day=int(last_day)))
+            except ValueError:
+                continue
+            if any(a <= m.start() < b for a, b in taken):
+                continue
+            add(m, period, "range")
+            taken.append((m.start(), m.end()))
     for m in re.finditer(rf"\b({MONTH_RE})\.?(?:\s+(?:of\s+)?(20\d\d))?\b", text):
         if any(a <= m.start() < b for a, b in taken):
             continue
@@ -226,6 +247,8 @@ def _mentions(text, today):
         number = MONTHS[m.group(1)]
         add(m, month(int(m.group(2)), number) if m.group(2) else _latest_month(number, today))
     for m in re.finditer(r"(?<![\w-])(20\d\d)(?![\w-])", text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
         if re.search(rf"({MONTH_RE}|q[1-4]|h[12]|quarter|half)\.?(\s+of)?$",
                      text[:m.start()].rstrip()) \
                 or re.match(r"\s*q[1-4]", text[m.end():]):
@@ -247,9 +270,10 @@ def _mentions(text, today):
     return unique
 
 
-YOY = re.compile(r"\b(year over year|year-over-year|yoy|same (?:period|time|month|week|quarter) "
-                 r"last year|vs\.? last year|versus last year|compared (?:to|with) last year|"
-                 r"than last year)\b")
+YOY = re.compile(r"\b(year over year|year-over-year|yoy|(?:the )?same (?:period|time|month|week|"
+                 r"quarter|days?|dates|weeks) (?:last year|a year (?:earlier|before|ago)|"
+                 r"(?:of|in) the previous year)|vs\.? last year|versus last year|"
+                 r"compared (?:to|with) last year|than last year)\b")
 MOM = re.compile(r"\b(month over month|month-over-month|mom|week over week|wow|"
                  r"previous period|prior period)\b")
 

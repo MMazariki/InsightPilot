@@ -568,3 +568,117 @@ def test_chosen_baseline_follows_the_question_direction(engine):
     _, named = run_team(AnalystTeam(engine, today=TODAY),
                         "Why did revenue drop in November compared to October?")
     assert named["plan"]["baseline"]["start"] == "2026-10-01" and not named["notes"]
+
+
+# ------------------------------------------------------------ service data
+
+def test_service_data_tells_the_planted_stories(runner):
+    def one(sql):
+        return runner(sql, {}, 5)["rows"][0]
+
+    # The sales tables are the same as before the service data was added.
+    assert one("SELECT COUNT(*) FROM orders")[0] == 38462
+    late = one("SELECT 1.0 * SUM(s.delivered_on > s.promised_on) / COUNT(*) FROM shipments s "
+               "JOIN orders o ON o.id = s.order_id JOIN customers c ON c.id = o.customer_id "
+               "WHERE c.country = 'Germany' AND s.carrier = 'ParcelOne'")[0]
+    before = one("SELECT 1.0 * SUM(s.delivered_on > s.promised_on) / COUNT(*) FROM shipments s "
+                 "JOIN orders o ON o.id = s.order_id WHERE s.carrier = 'Rheinpost'")[0]
+    assert late > 0.2 and before < 0.1
+    failed = one("SELECT COUNT(*) FROM payment_attempts WHERE error_code IN ('PP-TIMEOUT', "
+                 "'PP-5XX') AND attempted_on NOT BETWEEN '2026-11-09' AND '2026-11-22'")[0]
+    assert failed == 0
+    assert one("SELECT COUNT(*) FROM support_tickets WHERE topic = 'app_problem' AND "
+               "opened_on BETWEEN '2025-07-14' AND '2025-07-27'")[0] > 400
+    assert one("SELECT COUNT(*) FROM business_log")[0] == 19
+
+
+def test_signals_explain_the_paypal_and_germany_stories(engine):
+    team = AnalystTeam(engine, chat=None, today=TODAY)
+    events, answer = run_team(team, "Why did revenue fall in Germany since September 2026?")
+    signals = {f["signal"]: f for f in answer["findings"] if f["kind"] in ("signal", "log")}
+    assert "late deliveries in Germany" in signals["late_deliveries"]["summary"]
+    assert "ParcelOne" in signals["carriers"]["summary"]
+    assert any("Nordkauf launched" in fact for fact in signals["business_log"]["facts"])
+    assert "Nordkauf" in signals["competitors"]["summary"]
+    assert any(e["type"] == "agent" and e["text"].startswith("Checking the service data")
+               for e in events)
+    # A signal that cannot apply the question's filter is left out, not run unfiltered.
+    assert "stock" not in signals
+    _, paypal = run_team(AnalystTeam(engine, chat=None, today=TODAY),
+                         "Why did orders drop between 9 and 22 November 2026 compared to the "
+                         "same days last year?")
+    facts = " ".join(f for x in paypal["findings"] if x["kind"] == "signal" for f in x["facts"])
+    assert "failure rate for paypal" in facts and "PP-TIMEOUT" in facts
+
+
+def test_signal_facts_format_and_thresholds():
+    current, baseline = Period(date(2026, 11, 1), date(2026, 11, 30)), \
+        Period(date(2025, 11, 1), date(2025, 11, 30))
+    spec = {"label": "Support tickets", "kind": "change", "format": "count",
+            "what": "tickets about", "min_n": 10, "min_change": 5, "min_rel": 0.3}
+    facts = report.signal_facts(spec, [{"segment": "payment_problem", "value": 51},
+                                       {"segment": "account", "value": 60}],
+                                [{"segment": "payment_problem", "value": 5},
+                                 {"segment": "account", "value": 55},
+                                 {"segment": "gone", "value": 40}], current, baseline)
+    assert facts[0].startswith("Support tickets, tickets about payment problem: 51 in")
+    assert "(+920.0%)" in facts[0] and not any("account" in f for f in facts)
+    assert any("gone: 0 in" in f for f in facts)
+    nps = {"label": "Net Promoter Score", "kind": "change", "format": "number", "decimals": 0,
+           "what": "NPS in", "min_n": 15, "min_change": 15, "delta_unit": " points"}
+    facts = report.signal_facts(nps, [{"segment": "Germany", "value": -45, "n": 29},
+                                      {"segment": "all", "value": -45, "n": 29},
+                                      {"segment": "Japan", "value": 10, "n": 3}],
+                                [{"segment": "Germany", "value": 15, "n": 70},
+                                 {"segment": "all", "value": 15, "n": 70},
+                                 {"segment": "Japan", "value": 60, "n": 4}], current, baseline)
+    assert facts == ["Net Promoter Score, NPS in Germany: -45 in November 2026 vs 15 in "
+                     "November 2025 (-60 points)."]
+    for fact in facts:
+        assert not critic.unsupported(fact, facts)
+
+
+def test_missing_service_tables_are_skipped(runner):
+    model = semantic.default_model()
+    model["signals"] = [{"name": "nothing", "label": "No such table", "kind": "change",
+                         "sql": "SELECT a AS segment, b AS value FROM no_such_table "
+                                "WHERE x >= {start}{filters}"}]
+    team = AnalystTeam(Engine(runner, model, "sqlite"), chat=None, today=TODAY)
+    _, answer = run_team(team, "Why did revenue fall in Q2 2026?")
+    assert answer and any("Service data not available: No such table" in n
+                          for n in answer["notes"])
+    with pytest.raises(semantic.ModelError):
+        semantic.parse({**model, "signals": [{"name": "x", "sql": "s", "kind": "odd"}]})
+
+
+@pytest.mark.parametrize("question, current, baseline", [
+    ("Why did orders drop between 9 and 22 November 2026 compared to the same days last year?",
+     "9-22 Nov 2026", "9-22 Nov 2025"),
+    ("orders 9-22 nov 2026 vs 9-22 nov 2025", "9-22 Nov 2026", "9-22 Nov 2025"),
+    ("Why did sales fall on November 9 to 22, 2026?", "9-22 Nov 2026", None),
+    ("what happened 14-27 july 2025", "14-27 Jul 2025", None),
+])
+def test_day_ranges_are_read(question, current, baseline):
+    cur, base = periods.find(question, TODAY, DATA_END)
+    assert cur.text() == current
+    assert (base.text() if base else None) == baseline
+
+
+def test_compliance_records_tell_their_stories(runner):
+    def one(sql):
+        return runner(sql, {}, 5)["rows"][0]
+
+    no_consent, sent = one("SELECT SUM(CASE WHEN had_consent THEN 0 ELSE 1 END), COUNT(*) FROM "
+                           "marketing_sends WHERE campaign = 'Germany win-back'")
+    assert sent > 1000 and 0.4 < no_consent / sent < 0.7
+    assert one("SELECT COUNT(*) FROM marketing_sends WHERE campaign <> 'Germany win-back' "
+               "AND NOT had_consent")[0] == 0
+    late, total = one("SELECT SUM(refunded_on IS NULL OR refunded_on > due_on), COUNT(*) FROM "
+                      "refunds WHERE reason = 'failed_checkout'")
+    assert total > 10 and late == total
+    assert one("SELECT SUM(refunded_on > due_on) FROM refunds WHERE reason = "
+               "'order_cancelled'")[0] == 0
+    october = one("SELECT COUNT(*) FROM privacy_requests WHERE received_on BETWEEN "
+                  "'2026-10-01' AND '2026-10-31'")[0]
+    assert october > 4 * one("SELECT COUNT(*) FROM privacy_requests WHERE received_on BETWEEN "
+                             "'2026-08-01' AND '2026-08-31'")[0]

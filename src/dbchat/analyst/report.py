@@ -213,3 +213,127 @@ def fallback(plan, findings):
     return {"answer": answer,
             "drivers": [{"finding": f["id"], "explanation": ""} for f in drivers[:3]],
             "caveats": [], "next_questions": []}
+
+
+# ------------------------------------------------------------ service signals
+
+def _num_or_none(value):
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def signal_value(spec, value):
+    kind = spec.get("format", "count")
+    if kind == "percent":
+        return f"{value * 100:.1f}%"
+    if kind == "count":
+        return f"{value:,.0f}"
+    return f"{value:,.{spec.get('decimals', 1)}f}"
+
+
+def _day_text(value):
+    from datetime import date
+
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return str(value)
+    return f"{day.day} {day:%b %Y}"
+
+
+def _segment(text):
+    return str(text).replace("_", " ")
+
+
+def signal_facts(spec, current_rows, baseline_rows, current, baseline, limit=3):
+    """Facts for one service signal, most notable first (empty: nothing to say)."""
+
+    kind = spec.get("kind", "change")
+    if kind == "log":
+        facts = []
+        for row in current_rows:
+            end = f" to {_day_text(row['ends_on'])}" if row.get("ends_on") else " (still in force)"
+            facts.append(f"Business log, {row['kind']} ({_segment(row['area'])}): {row['segment']}, "
+                         f"from {_day_text(row['starts_on'])}{end}. {row.get('details') or ''}"
+                         .strip())
+        return facts
+    if kind == "quotes":
+        quotes = [f'"{row["segment"]}" ({int(_num_or_none(row["value"]) or 0)})'
+                  for row in current_rows if row.get("segment")][:limit]
+        return [f"{spec['label']} in {current.text()}: " + "; ".join(quotes) + "."] if quotes \
+            else []
+    min_n = spec.get("min_n", 0)
+
+    def n_of(row):
+        n = _num_or_none(row.get("n"))
+        return n if n is not None else (_num_or_none(row.get("value")) or 0)
+
+    if kind == "level":
+        rows = [r for r in current_rows if _num_or_none(r.get("value")) is not None
+                and n_of(r) >= min_n]
+        if "report_below" in spec:
+            rows = [r for r in rows if float(r["value"]) <= spec["report_below"]]
+        if "report_above" in spec:
+            rows = [r for r in rows if float(r["value"]) >= spec["report_above"]]
+        rows.sort(key=lambda r: float(r["value"]), reverse=spec.get("order") == "desc")
+        rows = rows[:spec.get("limit", limit)]
+        if not rows:
+            return []
+        return [f"{spec['label']} in {current.text()}: " + ", ".join(
+            f"{_segment(r['segment'])} {signal_value(spec, float(r['value']))}" for r in rows)
+            + "."]
+    base = {str(r["segment"]): r for r in baseline_rows or []}
+    out = []
+    for row in current_rows:
+        now = _num_or_none(row.get("value"))
+        before_row = base.get(str(row["segment"]))
+        before = _num_or_none(before_row.get("value")) if before_row else None
+        if spec.get("format") == "count":
+            now, before = now or 0.0, before or 0.0
+            if max(now, before) < min_n:
+                continue
+        elif now is None or before is None or n_of(row) < min_n or n_of(before_row) < min_n:
+            continue
+        change = now - before
+        if abs(change) < spec.get("min_change", 0):
+            continue
+        rel = change / before if before else None
+        if before and before > 0 and abs(rel) < spec.get("min_rel", 0):
+            continue
+        out.append((abs(rel) if rel is not None else 10.0, row["segment"], now, before, change,
+                    rel))
+    for row in baseline_rows or []:        # gone completely in the current period
+        if spec.get("format") == "count" and str(row["segment"]) not in {
+                str(r["segment"]) for r in current_rows}:
+            before = _num_or_none(row.get("value")) or 0.0
+            if before >= max(min_n, spec.get("min_change", 0)):
+                out.append((1.0, row["segment"], 0.0, before, -before, -1.0))
+    if spec.get("format", "count") != "count":
+        # Rates and scores: rank by the size of the move, not its ratio.
+        out = [(abs(change), *rest) for _score, *rest in out
+               for change in [rest[3]]]
+    out.sort(key=lambda t: -t[0])
+    facts, seen = [], set()
+    what = spec.get("what")
+    for _score, segment, now, before, change, rel in out:
+        if (round(now, 6), round(before, 6)) in seen:
+            continue                        # "all countries" when the question is one country
+        seen.add((round(now, 6), round(before, 6)))
+        if len(facts) >= limit:
+            break
+        kind = spec.get("format", "count")
+        if kind == "percent":
+            delta = f"{change * 100:+.1f} points"
+        elif kind != "count":
+            delta = f"{change:+,.{spec.get('decimals', 1)}f}{spec.get('delta_unit', '')}"
+        elif rel is None:
+            delta = "none before"
+        else:
+            delta = pct(rel)
+        name = f"{what} {_segment(segment)}" if what else _segment(segment)
+        facts.append(f"{spec['label']}, {name}: "
+                     f"{signal_value(spec, now)} in {current.text()} vs "
+                     f"{signal_value(spec, before)} in {baseline.text()} ({delta}).")
+    return facts

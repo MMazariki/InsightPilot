@@ -136,6 +136,31 @@ class Engine:
         return [dict(zip(columns, row)) for row in result.get("rows") or []], \
             bool(result.get("truncated"))
 
+    def signal(self, spec, period, filters=None):
+        """Rows of one service signal (semantic model "signals") over
+        ``period``: dicts with ``segment``, ``value`` and the other columns.
+        None when the signal cannot apply the question's filters."""
+
+        params = {"start": period.start.isoformat(),
+                  "end_next": (period.end + timedelta(days=1)).isoformat(),
+                  "log_from": (period.start - timedelta(days=270)).isoformat()}
+        conditions = []
+        for i, (name, value) in enumerate(sorted((filters or {}).items())):
+            condition = (spec.get("filters") or {}).get(name)
+            if condition is None:
+                if spec.get("any_filter"):
+                    continue
+                return None
+            params[f"sf{i}"] = str(value)
+            conditions.append(condition.replace("{value}", f":sf{i}"))
+        sql = (spec["sql"].replace("{start}", self._date(":start"))
+               .replace("{end_next}", self._date(":end_next"))
+               .replace("{log_from}", self._date(":log_from"))
+               .replace("{filters}", "".join(f" AND {c}" for c in conditions)))
+        used = {k: v for k, v in params.items() if f":{k}" in sql}
+        rows, _ = self._run(sql, used, f"Signal: {spec.get('label', spec['name'])}")
+        return rows
+
     # ------------------------------------------------------------- metrics
 
     def metrics(self, row):

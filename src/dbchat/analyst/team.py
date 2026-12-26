@@ -34,7 +34,8 @@ FOLLOW_UP = re.compile(r"\b(that|this|it|same|those|these|there|then|further|dee
 KEY_METRICS = ["revenue", "orders", "aov", "units_per_order", "avg_unit_price",
                "cancellation_rate", "customers"]
 OVERVIEW_METRICS = ["revenue", "orders", "aov", "customers", "cancellation_rate", "gross_margin"]
-DRIVER_KINDS = ("driver", "drill", "segment", "sql", "seasonality", "unusual", "metric")
+DRIVER_KINDS = ("driver", "drill", "segment", "sql", "seasonality", "unusual", "metric",
+                "signal", "log")
 HEADINGS_AR = {"**Main drivers**": "**أهم الأسباب**", "**Caveats**": "**ملاحظات**"}
 
 
@@ -468,6 +469,7 @@ class AnalystTeam:
                "text": "Strongest signals: " + ", ".join(
                    f"{semantic.label(model, c['dimension'])} ({c['score']:.2f})"
                    for c in comparisons[:3])}
+        yield from self._signals(state, current, baseline, filters)
 
         drills, sql_question = self._lead(plan, state, comparisons)
         if drills:
@@ -521,6 +523,41 @@ class AnalystTeam:
                 yield {"type": "agent", "agent": "SQL agent",
                        "text": f"No answer ({result.get('error') or 'empty'})"}
 
+    def _signals(self, state, current, baseline, filters):
+        """The service data (tickets, payments, deliveries, reviews, NPS,
+        competitors, the business log) over the same periods: what changed."""
+
+        specs = self.model.get("signals") or []
+        if not specs:
+            return
+        yield {"type": "agent", "agent": "Investigator",
+               "text": "Checking the service data: " + ", ".join(
+                   s.get("label", s["name"]).lower() for s in specs[:6])
+                       + (", ..." if len(specs) > 6 else "")}
+        found, skipped = [], []
+        for spec in specs:
+            try:
+                now = self.engine.signal(spec, current, filters)
+                if now is None:
+                    continue
+                before = self.engine.signal(spec, baseline, filters) \
+                    if spec.get("kind", "change") == "change" else []
+            except EngineError:
+                skipped.append(spec.get("label", spec["name"]))
+                continue
+            facts = report.signal_facts(spec, now, before, current, baseline)
+            if not facts:
+                continue
+            kind = "log" if spec.get("kind") == "log" else "signal"
+            self._add(state, kind, spec.get("label", spec["name"]), facts[0], facts,
+                      strength=0.55 if kind == "log" else 0.5, signal=spec["name"])
+            found.append(spec.get("label", spec["name"]))
+        if skipped:
+            state["notes"].append("Service data not available: " + ", ".join(skipped) + ".")
+        yield {"type": "agent", "agent": "Investigator",
+               "text": ("Service data that moved: " + ", ".join(found)) if found
+               else "Nothing unusual in the service data"}
+
     def _lead(self, plan, state, comparisons):
         """Drill-downs and an optional SQL question: from the lead analyst
         model when it gives valid ones, else the default."""
@@ -529,7 +566,7 @@ class AnalystTeam:
         if self.chat and comparisons:
             summary = "Findings:\n" + "\n".join(
                 f"{f['id']} [{f['kind']}] {f['title']}: {f['summary']}"
-                for f in state["findings"][:12])
+                for f in state["findings"][:30])
             summary += "\n\nSegments by dimension (most changed first):\n" + "\n".join(
                 f"- {c['dimension']}: " + ", ".join(r["segment"] for r in c["rows"][:4])
                 for c in comparisons[:5])

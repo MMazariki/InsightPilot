@@ -200,6 +200,9 @@ def _opinion(agent, request, config, history):
     notes = []
     if view["source"] == "rules":
         notes.append(view["note"] or "Answered from the findings (no analyst model).")
+    if view.get("unheard"):
+        notes.append(f"Removed {view['unheard']} sentence(s) about agents who have not "
+                     "spoken.")
     if view["removed"]:
         notes.append(f"The critic removed {view['removed']} sentence(s) with numbers the "
                      "findings do not support.")

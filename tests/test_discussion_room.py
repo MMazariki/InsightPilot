@@ -306,3 +306,61 @@ def test_clients_actions_are_always_service_advice(finished):
     view = room.opinion("Clients", ctx_for(answer), chat)
     assert view["action"] == {"label": "Offer a second way to pay", "question": None,
                               "target": None}
+
+
+def test_conclusion_mentions_only_agents_who_spoke(finished):
+    events, answer = finished
+    messages = room.transcript(events)          # Planner, Investigator, ..., Writer, Critic
+    assert "Compliance" not in room.spoke(ctx_for(answer, messages))
+    chat = Scripted({"message": "Germany is the main cause. I agree with the Critic. "
+                                "Compliance concerns are valid. The clients will notice.",
+                     "action": None})
+    view = room.opinion("Conclusion", ctx_for(answer, messages), chat)
+    assert view["source"] == "model" and view["unheard"] == 1
+    assert "Compliance" not in view["text"]
+    assert "I agree with the Critic." in view["text"] and "The clients will notice." in view["text"]
+    prompt = chat.calls[0][1]["content"]
+    assert "Agents who have spoken: Planner, Investigator" in prompt
+    assert "Compliance" not in prompt.split("Agents who have spoken:")[1].split(".")[0]
+    # Once Compliance has spoken it may be named.
+    messages.append(room.new_message("Compliance", "Keep to totals.", kind="opinion"))
+    chat = Scripted({"message": "Compliance concerns are valid.", "action": None})
+    assert room.opinion("Conclusion", ctx_for(answer, messages), chat)["unheard"] == 0
+    # A reply that only speaks for silent agents falls back to the rules.
+    chat = Scripted({"message": "The Clients agent wants refunds.", "action": None})
+    view = room.opinion("Conclusion", ctx_for(answer, room.transcript(events)), chat)
+    assert view["source"] == "rules" and "have not spoken" in view["note"]
+    assert "Clients" not in view["text"]
+
+
+def test_compliance_finds_the_consent_breach_and_late_refunds(engine):  # noqa: F811
+    germany = list(AnalystTeam(engine, today=TODAY).run(
+        "Why did revenue fall in Germany since September 2026?"))
+    answer = next(e["answer"] for e in germany if e["type"] == "done")
+    view = room.opinion("Compliance", ctx_for(answer, room.transcript(germany)))
+    assert "Germany win-back" in view["text"] and "breach" in view["text"]
+    assert "data processing agreement" in view["text"]
+    assert view["action"]["label"].startswith("Stop sending to customers without consent")
+    paypal = list(AnalystTeam(engine, today=TODAY).run(
+        "Why did orders drop between 9 and 22 November 2026 compared to the same days last "
+        "year?"))
+    answer = next(e["answer"] for e in paypal if e["type"] == "done")
+    assert answer["plan"]["baseline"]["label"] == "9-22 Nov 2025"
+    view = room.opinion("Compliance", ctx_for(answer, room.transcript(paypal)))
+    assert "Refunds later than 14 days" in view["text"]
+    assert view["action"]["label"].startswith("Clear the refund backlog")
+
+
+def test_agents_get_their_evidence_first(engine):  # noqa: F811
+    events = list(AnalystTeam(engine, today=TODAY).run(
+        "Why did revenue fall in Germany since September 2026?"))
+    answer = next(e["answer"] for e in events if e["type"] == "done")
+    chat = Scripted({"message": "Consent is missing.", "action": None})
+    room.opinion("Compliance", ctx_for(answer, room.transcript(events)), chat)
+    prompt = chat.calls[0][1]["content"]
+    evidence = prompt.split("The evidence most relevant to you:")[1].split("Findings:")[0]
+    assert "Germany win-back" in evidence and "Privacy requests" in evidence
+    chat = Scripted({"message": "Deliveries were late.", "action": None})
+    room.opinion("Clients", ctx_for(answer, room.transcript(events)), chat)
+    evidence = chat.calls[0][1]["content"].split("The evidence most relevant to you:")[1]
+    assert "What unhappy customers say" in evidence.split("Findings:")[0]

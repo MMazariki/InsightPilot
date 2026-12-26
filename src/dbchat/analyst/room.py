@@ -68,10 +68,16 @@ AGENTS = {
         "ask": "Is this allowed?",
         "focus": "Review the findings and the actions the other agents suggested for "
                  "compliance risks: customers' personal data (names, emails) and privacy "
-                 "rules such as GDPR for EU customers, marketing consent, fair pricing (no "
-                 "unjustified price differences between countries or customer groups), "
-                 "and presenting estimates as facts in reports. Say what is fine and what "
-                 "needs care, and suggest one safeguard."},
+                 "rules such as GDPR for EU customers, marketing sent without consent, privacy "
+                 "requests answered after the 30-day deadline, refunds later than the 14 days "
+                 "EU consumer law allows, personal data shared without a data processing "
+                 "agreement, letters from authorities, fair pricing (no unjustified price "
+                 "differences between countries or customer groups), and presenting "
+                 "estimates as facts in reports. Base what you say on the findings and the "
+                 "business log. Say what is fine and what needs care, and suggest one "
+                 "safeguard or remedy.",
+        "evidence": ["marketing_consent", "marketing_reactions", "privacy_requests",
+                     "privacy_overdue", "late_refunds", "consent", "business_log"]},
     "Clients": {
         "icon": ":material/support_agent:",
         "role": "speaks for the shop's clients: how the findings look from their side",
@@ -87,7 +93,9 @@ AGENTS = {
                  "(\"question\": null), never a request for more analysis and never a vague "
                  "goal such as \"improve the customer experience\".",
         # The action is always advice for the business, never a question to run.
-        "advice_only": True},
+        "advice_only": True,
+        "evidence": ["nps_comments", "review_comments", "tickets", "late_deliveries",
+                     "payment_failures", "nps", "ratings", "competitors"]},
     "Conclusion": {
         "icon": ":material/gavel:",
         "role": "has the final word: weighs the findings and what every agent said",
@@ -290,6 +298,11 @@ def _prompt(agent, ctx, request="", prompts=None):
                          + (f" vs {baseline}" if baseline else ""))
     else:
         parts.append("No question has been asked yet.")
+    evidence = [f for name in spec.get("evidence") or [] for f in _findings(ctx)
+                if f.get("signal") == name]
+    if evidence:
+        parts.append("The evidence most relevant to you:\n" + "\n".join(
+            f"- {fact}" for f in evidence for fact in (f.get("facts") or [f["summary"]])[:4]))
     text = findings_text(ctx)
     parts.append("Findings:\n" + text if text else "No findings yet.")
     # The conclusion weighs the whole discussion; the others its last turns.
@@ -297,6 +310,11 @@ def _prompt(agent, ctx, request="", prompts=None):
     chat = [message_text(m) for m in ctx["messages"][-tail:]]
     if chat:
         parts.append("The chat so far:\n" + "\n".join(chat))
+    if agent == "Conclusion":
+        heard = spoke(ctx)
+        parts.append("Agents who have spoken: " + (", ".join(heard) if heard else "none")
+                     + ". Mention only these agents by name; never mention or speak for an "
+                       "agent who has not spoken.")
     if request:
         parts.append(f"The user asks you directly: {request}\nAnswer that, as the {agent}.")
     else:
@@ -336,8 +354,51 @@ def _checked(text, known):
     return " ".join(kept).strip(), removed
 
 
+def spoke(ctx):
+    """The agents with a message in the chat, in the side panel's order."""
+
+    names = {m["agent"] for m in ctx["messages"] if m.get("role") == "agent"}
+    return [a for a in list(AGENTS) + ["Translator"] if a in names]
+
+
+PLAIN_WORDS = {"Clients", "Compliance", "Conclusion"}
+
+
+def _mentions(sentence, agent):
+    """Whether ``sentence`` names ``agent``: "the Critic", "Compliance concerns
+    are valid", "the critic's view". Plain words are not names: "the clients",
+    "Clients in Germany", "compliance"."""
+
+    text = sentence.strip()
+    for match in re.finditer(rf"\b{re.escape(agent)}\b", text):
+        if match.start() > 0:
+            return True                     # capitalised inside a sentence: the agent
+        if agent not in PLAIN_WORDS or not re.match(
+                rf"{re.escape(agent)} (?:in|of|who|from|are|were|will|have|had)\b", text):
+            return True
+    # "the critic said": a role in lower case; "the clients" are just clients.
+    return agent not in PLAIN_WORDS and bool(
+        re.search(rf"\bthe {re.escape(agent.lower())}\b", text, re.IGNORECASE))
+
+
+def only_spoken(text, ctx, agent="Conclusion"):
+    """Remove the sentences that name an agent who has not spoken.
+    Returns ``(text, removed_count)``."""
+
+    silent = [a for a in AGENTS if a != agent and a not in spoke(ctx)]
+    kept, removed = [], 0
+    for sentence in critic.SENTENCE.split(text or ""):
+        if any(_mentions(sentence, other) for other in silent):
+            removed += 1
+        else:
+            kept.append(sentence)
+    return " ".join(kept).strip(), removed
+
+
 def opinion(agent, ctx, chat=None, request="", prompts=None):
-    """``{"text", "action", "source", "removed", "note"}``: the agent's view.
+    """``{"text", "action", "source", "removed", "unheard", "note"}``: the
+    agent's view. ``removed``: sentences with unsupported numbers taken out;
+    ``unheard``: sentences naming an agent who has not spoken (Conclusion).
     ``request``: what the user asked this agent directly (may be empty).
     ``prompts``: {agent: instructions} set by the administrator.
     ``source`` is "model" or "rules"."""
@@ -353,6 +414,9 @@ def opinion(agent, ctx, chat=None, request="", prompts=None):
         else:
             text = re.sub(r"\s+", " ", str(data.get("message") or "")).strip()[:MAX_TEXT]
             text, removed = _checked(text, facts(ctx))
+            unheard = 0
+            if agent == "Conclusion":
+                text, unheard = only_spoken(text, ctx)
             action = _clean_action(data.get("action"), agent)
             if action and AGENTS[agent].get("advice_only"):
                 action = dict(action, question=None, target=None) if action["label"] else None
@@ -361,11 +425,13 @@ def opinion(agent, ctx, chat=None, request="", prompts=None):
                 action = None
             if text:
                 return {"text": text, "action": action, "source": "model",
-                        "removed": removed, "note": ""}
-            note = "The model's reply used numbers the findings do not support; " \
-                   "answered from the findings."
+                        "removed": removed, "unheard": unheard, "note": ""}
+            note = ("The model's reply spoke for agents who have not spoken; "
+                    if unheard and not removed else
+                    "The model's reply used numbers the findings do not support; ") \
+                + "answered from the findings."
     out = RULES[agent](ctx)
-    out.update(source="rules", removed=0, note=note)
+    out.update(source="rules", removed=0, unheard=0, note=note)
     return out
 
 
@@ -503,32 +569,51 @@ EU = ("Germany", "France", "Netherlands", "Spain", "Italy", "Belgium", "Austria"
 def _compliance(ctx):
     suggested = [m["action"] for m in ctx["messages"]
                  if m.get("role") == "agent" and m.get("action")]
-    points = []
+    if not ctx["answer"]:
+        return {"text": "I check the findings and every suggested action for privacy, "
+                        "consent, refund and fair-treatment risks. The analysis itself uses "
+                        "totals only, no personal data.", "action": None}
+    points, remedy = [], None
+    # What the compliance records show (semantic model signals), most serious first.
+    for name, why, fix in (
+            ("marketing_consent", "Under GDPR marketing needs consent; this is a breach to "
+                                  "report to the data protection officer.",
+             "Stop sending to customers without consent and review the campaign list"),
+            ("late_refunds", "EU consumer law requires refunds within 14 days.",
+             "Clear the refund backlog first and tell the affected customers"),
+            ("privacy_overdue", "GDPR gives 30 days to answer these requests.",
+             "Add staff to the privacy request queue until it is within 30 days"),
+    ):
+        found = _signal(ctx, name)
+        if found:
+            points.append(f"{found['summary']} {why}")
+            remedy = remedy or fix
+    log = _signal(ctx, "business_log")
+    for fact in (log or {}).get("facts") or []:
+        if re.search(r"\((privacy|compliance)\)", fact):
+            points.append(fact.split(". ")[0].replace("Business log, ", "The business log has ")
+                          + ".")
+            remedy = remedy or "Sign a data processing agreement or stop the data sharing"
     personal = [a for a in suggested if PERSONAL.search(
         f"{a.get('label', '')} {a.get('question') or ''}")]
     if personal:
         points.append(f"The suggestion \"{personal[-1]['label']}\" would look at individual "
                       "customers: keep it to aggregates, or limit who sees names and emails.")
+    consent = _signal(ctx, "consent")
+    if consent and len(points) < 3:
+        points.append(consent["summary"] + " A campaign may only reach the customers who "
+                      "opted in.")
     text = " ".join(facts(ctx))
-    eu = [c for c in EU if c in text]
-    if eu:
-        points.append(f"Customers in {eu[0]} are covered by GDPR: any follow-up campaign "
-                      "needs their marketing consent, and their data stays in the EU.")
-    if re.search(r"\bprice|pricing\b", text, re.I) or any(
-            re.search(r"\bprice|discount", a.get("label", ""), re.I) for a in suggested):
-        points.append("If prices change by country or customer group, the reason must be "
-                      "documented and fair.")
-    if not ctx["answer"]:
-        return {"text": "I check the findings and every suggested action for privacy, "
-                        "consent and fair-treatment risks. The analysis itself uses totals "
-                        "only, no personal data.", "action": None}
     if not points:
+        eu = [c for c in EU if c in text]
+        if eu:
+            points.append(f"Customers in {eu[0]} are covered by GDPR: any follow-up campaign "
+                          "needs their marketing consent.")
         points.append("The analysis uses totals only and no personal data, so nothing here "
                       "needs care.")
-    points.append("Figures labelled 'expected' are estimates and should be reported as such.")
-    return {"text": " ".join(points[:3]),
-            "action": {"label": "Report only aggregated figures, no customer-level data",
-                       "question": None, "target": None}}
+    return {"text": " ".join(points[:4]),
+            "action": {"label": remedy or "Report only aggregated figures, no customer-level "
+                                          "data", "question": None, "target": None}}
 
 
 SERVICE_IDEAS = {
@@ -551,6 +636,12 @@ SERVICE_IDEAS = {
 }
 
 
+def _signal(ctx, name):
+    """The finding of one service signal (semantic model "signals"), or None."""
+
+    return next((f for f in _findings(ctx) if f.get("signal") == name), None)
+
+
 def _clients(ctx):
     drivers = [f for f in _drivers(ctx) if f.get("segment")]
     if not drivers:
@@ -561,7 +652,13 @@ def _clients(ctx):
     feeling, idea = SERVICE_IDEAS.get(top.get("dimension"), (
         "Something about {s} pushed us away.",
         "Ask clients in {s} what went wrong and fix the service they name."))
-    return {"text": f"Speaking for the clients: {feeling.format(s=top['segment'])} "
+    heard = ""
+    for name in ("nps_comments", "review_comments"):
+        quotes = _signal(ctx, name)
+        if quotes:
+            heard = " This is what we tell you: " + quotes["summary"].split(": ", 1)[-1]
+            break
+    return {"text": f"Speaking for the clients: {feeling.format(s=top['segment'])}{heard} "
                     f"What would bring us back: {idea.format(s=top['segment'])[0].lower()}"
                     f"{idea.format(s=top['segment'])[1:]}",
             "action": {"label": idea.format(s=top["segment"]), "question": None,
