@@ -20,6 +20,15 @@ from src.dbchat import service
 from src.dbchat.analyst import room
 from src.dbchat.mcp_client import ToolError
 
+# The first questions offered: each brings in the business agents (clients,
+# compliance, cash) with a story planted in the demo data.
+STARTERS = (
+    "Why did revenue fall in Germany since September 2026?",
+    "Why was there a sudden drop in transactions recently?",
+    "Why did revenue from PayPal payments fall in November 2026?",
+    "What happened to Electronics sales in March 2025?",
+)
+
 # "@Agent" anywhere in a message (the @ buttons insert it at the cursor).
 MENTION = re.compile(r"@(" + "|".join(re.escape(a) for a in room.AGENTS) + r")\b[\s,:]*",
                      re.IGNORECASE)
@@ -422,7 +431,7 @@ def render(settings, user):
                 st.html('<div class="ip-welcome"><h3>Ask the team</h3><p>Ask a business '
                         'question and watch the agents work it out, or call on an agent '
                         'from the side.</p></div>')
-                for number, example in enumerate(config["example_questions"][:4]):
+                for number, example in enumerate(STARTERS):
                     st.button(example, key=f"room_example_{number}", width="stretch",
                               disabled=not ready, on_click=_queue, args=(example,))
             for index, message in enumerate(messages):

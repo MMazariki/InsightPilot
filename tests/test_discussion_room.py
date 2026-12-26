@@ -479,3 +479,14 @@ def test_mentions_anywhere_in_the_message():
     assert mentions("revenue in Germany") == ([], "revenue in Germany")
     # The browser script inserts at the cursor and keeps the text around it.
     assert "selectionStart" in MENTION_SCRIPT and "before + text + after" in MENTION_SCRIPT
+
+
+
+def test_starter_questions_bring_in_the_business_agents(engine):  # noqa: F811
+    from src.discussion_page import STARTERS
+
+    for question in STARTERS:
+        events = list(AnalystTeam(engine, today=TODAY).run(question, force=True))
+        answer = next(e["answer"] for e in events if e["type"] == "done")
+        _, agents = room.wrap_up(ctx_for(answer, room.transcript(events), question))
+        assert "Clients" in agents and agents[-1] == "Conclusion", question
