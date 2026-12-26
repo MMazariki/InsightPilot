@@ -207,6 +207,8 @@ def test_room_page_chat_opinions_and_actions(room_app):
 
     app.button(key="room_agent_compliance").click().run()
     assert app.session_state.room_messages[-1]["agent"] == "Compliance"
+    app.button(key="room_agent_clients").click().run()
+    assert app.session_state.room_messages[-1]["agent"] == "Clients"
     app.button(key="room_agent_conclusion").click().run()
     assert app.session_state.room_messages[-1]["agent"] == "Conclusion"
 
@@ -278,3 +280,29 @@ def test_conclusion_has_the_final_word(finished):
     long = messages + [room.new_message("Writer", f"note {i}", kind="opinion") for i in range(15)]
     room.opinion("Conclusion", ctx_for(answer, long), chat)
     assert "Compliance: " in chat.calls[0][1]["content"]
+
+
+def test_clients_suggest_a_service(finished):
+    _, answer = finished
+    before = room.opinion("Clients", ctx_for(None))
+    assert "clients" in before["text"] and before["action"] is None
+    view = room.opinion("Clients", ctx_for(answer))
+    assert view["text"].startswith("Speaking for the clients:")
+    assert view["action"]["question"] is None and view["action"]["label"]
+    # The service idea follows the driver: a payment problem -> fix payments.
+    fake = dict(answer, findings=[{"id": "F1", "kind": "driver", "title": "Payment: PayPal",
+                                   "summary": "PayPal orders fell.", "facts": [],
+                                   "strength": 0.9, "dimension": "payment_method",
+                                   "segment": "PayPal"}])
+    paypal = room.opinion("Clients", ctx_for(fake))
+    assert "Fix PayPal payments" in paypal["action"]["label"]
+
+
+def test_clients_actions_are_always_service_advice(finished):
+    _, answer = finished
+    chat = Scripted({"message": "We gave up when paying failed.",
+                     "action": {"label": "Offer a second way to pay", "question":
+                                "Why did payments fail?", "target": "team"}})
+    view = room.opinion("Clients", ctx_for(answer), chat)
+    assert view["action"] == {"label": "Offer a second way to pay", "question": None,
+                              "target": None}

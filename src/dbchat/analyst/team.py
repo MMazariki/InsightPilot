@@ -328,6 +328,8 @@ class AnalystTeam:
         first = plan["data_range"][0]
         run = None
         yield {"type": "agent", "agent": "Investigator", "text": "Measuring the change"}
+        # The user did not say what to compare with: the team chose.
+        chosen = plan["baseline"] is None
         if plan["current"] is None:
             current, baseline, run = self._detect(plan, state)
             plan["current"], plan["baseline"] = current, baseline
@@ -355,9 +357,28 @@ class AnalystTeam:
                 f"({report.pct(scale - 1)}).")
             state["notes"].append(f"Segments are compared with {yoy.text()} grown by "
                                   f"{report.pct(scale - 1)}, the expected level.")
+        base_t = yoy_t if baseline == yoy and yoy_t else self.engine.totals(baseline, filters)
+        if chosen and not expected_fact and yoy_t and baseline != yoy and \
+                plan["direction"] in ("drop", "rise"):
+            # "Why did revenue drop since September?" against the months just
+            # before can show a rise (Sep-Dec has the holidays, May-Aug not);
+            # last year's same period is the fair comparison then.
+            def against(totals):
+                return (cur_t.get(m) or 0) - (totals.get(m) or 0)
+
+            wanted = -1 if plan["direction"] == "drop" else 1
+            if against(base_t) * wanted <= 0 < against(yoy_t) * wanted:
+                verb = "rose" if wanted < 0 else "fell"
+                change = report.pct(cur_t[m] / base_t[m] - 1) if base_t.get(m) else ""
+                note = (f"Against {baseline.text()} {semantic.label(model, m).lower()} {verb}"
+                        + (f" ({change})" if change else "")
+                        + f", the opposite of the question (often the season); compared "
+                          f"with the same period last year, {yoy.text()}, instead.")
+                state["notes"].append(note)
+                yield {"type": "agent", "agent": "Investigator", "text": note}
+                baseline, base_t = yoy, yoy_t
         plan["baseline"] = baseline
         plan["baseline_scale"] = scale
-        base_t = yoy_t if baseline == yoy and yoy_t else self.engine.totals(baseline, filters)
 
         scope = (" (" + ", ".join(f"{k} {v}" for k, v in filters.items()) + ")") if filters else ""
         headline_facts = [expected_fact] if expected_fact else []

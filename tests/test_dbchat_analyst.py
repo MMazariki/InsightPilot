@@ -545,3 +545,26 @@ def test_headline_is_not_listed_as_a_driver(engine):
     assert kinds["F1"] == "headline" and kinds["F2"] == "decomposition"
     drivers_section = answer["markdown"].split("**Main drivers**")[1].split("**How")[0]
     assert "How the change splits" not in drivers_section
+
+
+def test_chosen_baseline_follows_the_question_direction(engine):
+    """"Drop since September" against May-Aug is a rise (the season): the
+    team compares with the same period last year instead."""
+
+    team = AnalystTeam(engine, chat=None, today=TODAY)
+    events, answer = run_team(team, "Why did revenue drop since September 2026?")
+    assert answer["plan"]["baseline"]["start"] == "2025-09-01"
+    assert answer["markdown"].startswith("Revenue fell")
+    assert any("the opposite of the question" in n for n in answer["notes"])
+    assert any(e["type"] == "agent" and "the opposite of the question" in e["text"]
+               for e in events)
+    top = {f["segment"] for f in sorted([f for f in answer["findings"] if f["kind"] == "driver"],
+                                        key=lambda f: -f["strength"])[:3]}
+    assert top & {"Germany", "Home"}
+    # A rise question keeps the months just before; a named baseline is kept.
+    _, rise = run_team(AnalystTeam(engine, today=TODAY),
+                       "Why did revenue grow since September 2026?")
+    assert rise["plan"]["baseline"]["start"] == "2026-05-01"
+    _, named = run_team(AnalystTeam(engine, today=TODAY),
+                        "Why did revenue drop in November compared to October?")
+    assert named["plan"]["baseline"]["start"] == "2026-10-01" and not named["notes"]

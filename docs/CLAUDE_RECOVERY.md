@@ -181,7 +181,8 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   agent turn (with hand-off lines, queries attached to the agent that ran
   them; the Writer's message becomes the answer). Side buttons, one per
   agent in `room.AGENTS` (Planner, Investigator, Lead analyst, SQL agent,
-  Writer, Critic, Compliance, and Conclusion, which has the final word and
+  Writer, Critic, Compliance, Clients (the clients' view, suggests a new or
+  changed service), and Conclusion, which has the final word and
   reads the last 30 messages, the others 10), call
   `room.opinion(agent, ctx, chat, prompts=...)`: the analyst model answers
   in the agent's persona as JSON `{message, action}` from the findings and

@@ -72,6 +72,22 @@ AGENTS = {
                  "unjustified price differences between countries or customer groups), "
                  "and presenting estimates as facts in reports. Say what is fine and what "
                  "needs care, and suggest one safeguard."},
+    "Clients": {
+        "icon": ":material/support_agent:",
+        "role": "speaks for the shop's clients: how the findings look from their side",
+        "ask": "What would our clients say?",
+        "focus": "Speak as the voice of the shop's clients: start with \"As your "
+                 "clients,\" and say \"we\". Using the findings, say what probably frustrated "
+                 "us or pushed us away (payment, delivery, prices, stock, the app or website, "
+                 "support, a better offer elsewhere). Then name one concrete new service or "
+                 "change to a service that would keep us, tied to the main finding, for "
+                 "example: a second way to pay, a price promise, alerts when items are back in "
+                 "stock, faster delivery in one country, a loyalty discount, live chat "
+                 "support. Your action is that service, written as advice for the shop "
+                 "(\"question\": null), never a request for more analysis and never a vague "
+                 "goal such as \"improve the customer experience\".",
+        # The action is always advice for the business, never a question to run.
+        "advice_only": True},
     "Conclusion": {
         "icon": ":material/gavel:",
         "role": "has the final word: weighs the findings and what every agent said",
@@ -338,6 +354,8 @@ def opinion(agent, ctx, chat=None, request="", prompts=None):
             text = re.sub(r"\s+", " ", str(data.get("message") or "")).strip()[:MAX_TEXT]
             text, removed = _checked(text, facts(ctx))
             action = _clean_action(data.get("action"), agent)
+            if action and AGENTS[agent].get("advice_only"):
+                action = dict(action, question=None, target=None) if action["label"] else None
             if action and action["question"] and critic.unsupported(action["question"],
                                                                      facts(ctx)):
                 action = None
@@ -513,6 +531,43 @@ def _compliance(ctx):
                        "question": None, "target": None}}
 
 
+SERVICE_IDEAS = {
+    "payment_method": ("Paying with {s} let many of us down: orders failed or were cancelled.",
+                       "Fix {s} payments, offer another way to pay at checkout, and tell the "
+                       "clients whose orders failed."),
+    "channel": ("The {s} let us down, so many of us gave up.",
+                "Make the {s} reliable, with a clear status message and support when it fails."),
+    "country": ("In {s} we may have found a better offer elsewhere.",
+                "Give clients in {s} a reason to stay: faster local delivery, a loyalty offer "
+                "or support in their language."),
+    "category": ("We buy less {s} than before: prices, stock or the range no longer suit us.",
+                 "Review {s} prices and stock, and tell us when items are back."),
+    "acquisition_channel": ("Fewer of us find the shop through {s}.",
+                            "Win back clients from {s} with a welcome offer or a newsletter."),
+    "customer_type": ("{s} clients are ordering less.",
+                      "Ask {s} clients what changed, and reward the ones who come back."),
+    "segment": ("{s} clients are ordering less.",
+                "Offer {s} clients a service that fits them, such as a dedicated contact."),
+}
+
+
+def _clients(ctx):
+    drivers = [f for f in _drivers(ctx) if f.get("segment")]
+    if not drivers:
+        return {"text": "We are the shop's clients. Ask the team about a drop in sales or "
+                        "orders, and we will tell you how it looks from our side and which "
+                        "service would keep us.", "action": None}
+    top = drivers[0]
+    feeling, idea = SERVICE_IDEAS.get(top.get("dimension"), (
+        "Something about {s} pushed us away.",
+        "Ask clients in {s} what went wrong and fix the service they name."))
+    return {"text": f"Speaking for the clients: {feeling.format(s=top['segment'])} "
+                    f"What would bring us back: {idea.format(s=top['segment'])[0].lower()}"
+                    f"{idea.format(s=top['segment'])[1:]}",
+            "action": {"label": idea.format(s=top["segment"]), "question": None,
+                       "target": None}}
+
+
 def _conclusion(ctx):
     drivers = _drivers(ctx)
     if not drivers:
@@ -540,4 +595,5 @@ def _conclusion(ctx):
 
 RULES = {"Planner": _planner, "Investigator": _investigator, "Lead analyst": _lead,
          "SQL agent": _sql, "Writer": _writer, "Critic": _critic,
-         "Compliance": _compliance, "Conclusion": _conclusion}
+         "Compliance": _compliance, "Clients": _clients,
+         "Conclusion": _conclusion}
