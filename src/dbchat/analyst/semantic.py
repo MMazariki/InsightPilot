@@ -161,6 +161,33 @@ SIGNALS = [
             "r.requested_on < {end_next}{filters} GROUP BY r.reason",
      "filters": dict(_CUSTOMER, payment_method="o.payment_method = {value}",
                      channel="o.channel = {value}")},
+    {"name": "cash_position", "label": "Company cash position", "kind": "change",
+     "format": "money", "min_n": 1, "min_change": 25000, "any_filter": True,
+     "sql": "SELECT 'lowest cash balance' AS segment, MIN(cb.cash_on_hand) AS value, COUNT(*) AS "
+            "n FROM cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next} UNION ALL "
+            "SELECT 'highest credit line drawn', MAX(cb.credit_line_drawn), COUNT(*) FROM "
+            "cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next} UNION ALL SELECT "
+            "'highest PayPal reserve held', MAX(cb.paypal_reserve_held), COUNT(*) FROM "
+            "cash_balance cb WHERE cb.day >= {start} AND cb.day < {end_next}",
+     "filters": {}},
+    {"name": "cash_flows", "label": "Company cash flows", "kind": "change", "format": "money",
+     "additive": True, "min_n": 10000, "min_change": 15000, "min_rel": 0.25, "any_filter": True,
+     "sql": "SELECT cm.category AS segment, SUM(ABS(cm.amount)) AS value FROM cash_movements cm "
+            "WHERE cm.day >= {start} AND cm.day < {end_next} GROUP BY cm.category",
+     "filters": {}},
+    {"name": "supplier_terms", "label": "Supplier payment terms", "kind": "change",
+     "format": "number", "decimals": 0, "delta_unit": " days", "what": "average for",
+     "min_n": 2, "min_change": 5,
+     "sql": "SELECT si.supplier AS segment, AVG(si.terms_days) AS value, COUNT(*) AS n FROM "
+            "supplier_invoices si WHERE si.invoice_on >= {start} AND si.invoice_on < "
+            "{end_next}{filters} GROUP BY si.supplier",
+     "filters": {"category": "si.category = {value}"}},
+    {"name": "supplier_late", "label": "Supplier invoices paid after the due date",
+     "kind": "level", "format": "percent", "order": "desc", "min_n": 2, "report_above": 0.1,
+     "sql": "SELECT si.supplier AS segment, 1.0 * SUM(CASE WHEN si.paid_on > si.due_on THEN 1 "
+            "ELSE 0 END) / COUNT(*) AS value, COUNT(*) AS n FROM supplier_invoices si WHERE "
+            "si.due_on >= {start} AND si.due_on < {end_next}{filters} GROUP BY si.supplier",
+     "filters": {"category": "si.category = {value}"}},
     {"name": "business_log", "label": "Business log", "kind": "log",
      "sql": "SELECT b.kind, b.area, b.title AS segment, b.details, b.starts_on, b.ends_on "
             "FROM business_log b WHERE (b.starts_on < {end_next} AND COALESCE(b.ends_on, "

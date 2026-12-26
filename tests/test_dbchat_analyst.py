@@ -589,7 +589,7 @@ def test_service_data_tells_the_planted_stories(runner):
     assert failed == 0
     assert one("SELECT COUNT(*) FROM support_tickets WHERE topic = 'app_problem' AND "
                "opened_on BETWEEN '2025-07-14' AND '2025-07-27'")[0] > 400
-    assert one("SELECT COUNT(*) FROM business_log")[0] == 19
+    assert one("SELECT COUNT(*) FROM business_log")[0] == 27
 
 
 def test_signals_explain_the_paypal_and_germany_stories(engine):
@@ -682,3 +682,45 @@ def test_compliance_records_tell_their_stories(runner):
                   "'2026-10-01' AND '2026-10-31'")[0]
     assert october > 4 * one("SELECT COUNT(*) FROM privacy_requests WHERE received_on BETWEEN "
                              "'2026-08-01' AND '2026-08-31'")[0]
+
+
+def test_cash_data_tells_the_liquidity_story(runner):
+    def rows(sql):
+        return runner(sql, {}, 50)["rows"]
+
+    draws = rows("SELECT day, amount FROM cash_movements WHERE category = 'credit line drawn' "
+                 "ORDER BY day")
+    assert draws[0][0] == "2026-10-02"                   # the day after the dividend
+    assert all(day >= "2026-03-01" for day, _ in draws)  # never before the line existed
+    assert rows("SELECT MIN(cash_on_hand) FROM cash_balance")[0][0] > 0
+    assert rows("SELECT MAX(paypal_reserve_held) FROM cash_balance WHERE day < '2026-11-12'"
+                )[0][0] == 0
+    assert rows("SELECT MAX(paypal_reserve_held) FROM cash_balance")[0][0] > 10000
+    terms = dict(rows("SELECT invoice_on >= '2026-10-01', AVG(terms_days) FROM "
+                      "supplier_invoices WHERE supplier = 'VoltSupply' AND note = 'weekly stock' "
+                      "GROUP BY 1"))
+    assert terms == {0: 60, 1: 30}
+    # The movements add up to the balance.
+    total = rows("SELECT SUM(amount) FROM cash_movements")[0][0]
+    last = rows("SELECT cash_on_hand FROM cash_balance ORDER BY day DESC LIMIT 1")[0][0]
+    assert abs(140000 + total - last) < 1
+
+
+def test_money_signal_facts():
+    current, baseline = Period(date(2026, 9, 1), date(2026, 12, 18)), \
+        Period(date(2026, 5, 1), date(2026, 8, 18))
+    position = {"label": "Company cash position", "kind": "change", "format": "money",
+                "min_n": 1, "min_change": 25000}
+    facts = report.signal_facts(position, [{"segment": "lowest cash balance", "value": 68755.4,
+                                            "n": 109}],
+                                [{"segment": "lowest cash balance", "value": 341036, "n": 110}],
+                                current, baseline)
+    assert facts == ["Company cash position, lowest cash balance: $68,755 in 1 Sep - 18 Dec "
+                     "2026 vs $341,036 in 1 May - 18 Aug 2026 (-$272,281)."]
+    flows = {"label": "Company cash flows", "kind": "change", "format": "money",
+             "additive": True, "min_n": 10000, "min_change": 15000, "min_rel": 0.25}
+    facts = report.signal_facts(flows, [{"segment": "dividend", "value": 250000}],
+                                [{"segment": "payroll", "value": 100000}], current, baseline)
+    assert facts[0].endswith("dividend: $250,000 in 1 Sep - 18 Dec 2026 vs $0 in 1 May - 18 "
+                             "Aug 2026 (none before).")
+    assert any("payroll: $0" in f for f in facts)

@@ -228,6 +228,8 @@ def signal_value(spec, value):
     kind = spec.get("format", "count")
     if kind == "percent":
         return f"{value * 100:.1f}%"
+    if kind == "money":
+        return f"{'-' if value < 0 else ''}${abs(value):,.0f}"
     if kind == "count":
         return f"{value:,.0f}"
     return f"{value:,.{spec.get('decimals', 1)}f}"
@@ -285,12 +287,15 @@ def signal_facts(spec, current_rows, baseline_rows, current, baseline, limit=3):
             f"{_segment(r['segment'])} {signal_value(spec, float(r['value']))}" for r in rows)
             + "."]
     base = {str(r["segment"]): r for r in baseline_rows or []}
+    # Counts and money flows add up (a missing segment is zero); rates,
+    # averages and balances do not.
+    additive = spec.get("additive", spec.get("format", "count") == "count")
     out = []
     for row in current_rows:
         now = _num_or_none(row.get("value"))
         before_row = base.get(str(row["segment"]))
         before = _num_or_none(before_row.get("value")) if before_row else None
-        if spec.get("format") == "count":
+        if additive:
             now, before = now or 0.0, before or 0.0
             if max(now, before) < min_n:
                 continue
@@ -305,13 +310,13 @@ def signal_facts(spec, current_rows, baseline_rows, current, baseline, limit=3):
         out.append((abs(rel) if rel is not None else 10.0, row["segment"], now, before, change,
                     rel))
     for row in baseline_rows or []:        # gone completely in the current period
-        if spec.get("format") == "count" and str(row["segment"]) not in {
+        if additive and str(row["segment"]) not in {
                 str(r["segment"]) for r in current_rows}:
             before = _num_or_none(row.get("value")) or 0.0
             if before >= max(min_n, spec.get("min_change", 0)):
                 out.append((1.0, row["segment"], 0.0, before, -before, -1.0))
-    if spec.get("format", "count") != "count":
-        # Rates and scores: rank by the size of the move, not its ratio.
+    if not additive:
+        # Rates, scores and balances: rank by the size of the move, not its ratio.
         out = [(abs(change), *rest) for _score, *rest in out
                for change in [rest[3]]]
     out.sort(key=lambda t: -t[0])
@@ -326,7 +331,9 @@ def signal_facts(spec, current_rows, baseline_rows, current, baseline, limit=3):
         kind = spec.get("format", "count")
         if kind == "percent":
             delta = f"{change * 100:+.1f} points"
-        elif kind != "count":
+        elif kind == "money" and not additive:
+            delta = f"{'+' if change >= 0 else '-'}${abs(change):,.0f}"
+        elif not additive:
             delta = f"{change:+,.{spec.get('decimals', 1)}f}{spec.get('delta_unit', '')}"
         elif rel is None:
             delta = "none before"

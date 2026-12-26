@@ -258,6 +258,7 @@ def generate(seed=SEED):
     data = {"customers": customers, "products": products, "orders": orders,
             "order_items": items, "marketing_spend": spend}
     data.update(operations(data, seed))
+    data.update(cashflow(data, seed))
     return data
 
 
@@ -356,6 +357,31 @@ BUSINESS_LOG = [  # logged_on, start, end, area, kind, title, details
      "Data protection authority asks about marketing email complaints",
      "Letter from the Hamburg data protection authority after customer complaints about "
      "the October win-back email; answer due within four weeks."),
+    # Finance (see cashflow()).
+    (date(2025, 4, 7), date(2025, 4, 8), None, "finance", "decision",
+     "Electronics restock paid in advance",
+     "After the stock-out VoltSupply asked for payment up front for the bulk restock."),
+    (date(2025, 9, 15), date(2025, 9, 15), None, "finance", "decision",
+     "New bank account fee plan", "Lower monthly fees; no other change."),
+    (date(2026, 3, 1), date(2026, 3, 1), None, "finance", "decision",
+     "Credit line of $250,000 agreed with the bank",
+     "Drawn automatically when cash falls below $60,000; interest 9% a year."),
+    (date(2026, 6, 25), date(2026, 7, 1), date(2026, 9, 1), "finance", "decision",
+     "Warehouse automation project approved",
+     "$300,000 in two payments of $150,000, in July and September."),
+    (date(2026, 8, 3), date(2026, 8, 3), None, "finance", "decision",
+     "Accounts payable moved to a new finance system",
+     "Several supplier invoices were paid late during the switch."),
+    (date(2026, 9, 25), date(2026, 9, 30), date(2026, 9, 30), "finance", "decision",
+     "Dividend of $250,000 paid to the owners", "Approved by the owners at the annual meeting."),
+    (date(2026, 9, 28), date(2026, 10, 1), None, "finance", "news",
+     "VoltSupply shortens payment terms from 60 to 30 days",
+     "Our main Electronics supplier, after several invoices were paid late in August and "
+     "September."),
+    (date(2026, 11, 13), date(2026, 11, 12), None, "finance", "incident",
+     "PayPal holds a 25% reserve on payouts",
+     "After the spike in failed and refunded payments PayPal keeps 25% of each payout for "
+     "60 days."),
 ]
 
 
@@ -639,6 +665,166 @@ def operations(data, seed):
     }
 
 
+# ---------------------------------------------------------------- cash flow
+
+SUPPLIERS = {"Electronics": "VoltSupply", "Home": "Casa Goods", "Accessories": "CarryAll Ltd",
+             "Sports": "FitSource", "Stationery": "PaperWorks"}
+CREDIT_LINE = (date(2026, 3, 1), 250_000.0)         # agreed on, limit
+START_CASH = 140_000.0
+MIN_CASH, REPAY_ABOVE = 60_000.0, 180_000.0
+
+
+def cashflow(data, seed):
+    """Daily cash: receipts from the orders, refunds, supplier invoices on
+    their terms, marketing, payroll, rent, shipping, fees, taxes and the
+    credit line (drawn below MIN_CASH). Its own random stream."""
+
+    rng = random.Random(seed + 11)
+    cost = {p[0]: p[4] for p in data["products"]}
+    category = {p[0]: p[2] for p in data["products"]}
+    totals, cogs = {}, {}
+    for oid, pid, quantity, unit in data["order_items"]:
+        totals[oid] = totals.get(oid, 0.0) + quantity * unit
+    delivered = {s[0]: s[4] for s in data["shipments"] if s[4]}
+    refunded = {r[1] for r in data["refunds"]}
+    order_day, sold = {}, set()
+    moves = {}                     # (day, category, counterparty) -> amount
+
+    def move(day, name, amount, who=""):
+        if day > END or abs(amount) < 0.005:
+            return
+        moves[(day, name, who)] = moves.get((day, name, who), 0.0) + amount
+
+    paypal_held = []               # (release day, amount)
+    reserve_from = date(2026, 11, 12)
+    for oid, cid, ordered, status, channel, method, _coupon in data["orders"]:
+        day = date.fromisoformat(ordered)
+        order_day[oid] = day
+        if status != "cancelled":
+            sold.add(oid)
+        if status == "cancelled" and oid not in refunded:
+            continue               # never paid (or paid cash on delivery: nothing)
+        amount = totals.get(oid, 0.0)
+        if channel == "marketplace":
+            payout = day + timedelta(days=14 - day.weekday() % 14 + 7)
+            move(payout, "marketplace payouts", amount * 0.85, "Marketplace")
+            continue
+        if method == "cash_on_delivery":
+            if oid in delivered:
+                move(delivered[oid] + timedelta(days=2), "cash on delivery collected", amount * 0.98,
+                     "Carriers")
+            continue
+        if method == "paypal":
+            net = amount * (1 - 0.029)
+            if day >= reserve_from:
+                paypal_held.append((day + timedelta(days=61), net * 0.25))
+                net *= 0.75
+            move(day + timedelta(days=1), "card and PayPal receipts", net, "PayPal")
+        else:
+            move(day + timedelta(days=2), "card and PayPal receipts", amount * (1 - 0.018),
+                 "CardPay")
+    for release, held in paypal_held:
+        move(release, "card and PayPal receipts", held, "PayPal")
+    for _rid, oid, _req, _due, refunded_on, amount, _reason in data["refunds"]:
+        if refunded_on:
+            move(refunded_on, "refunds paid", -amount, "Customers")
+
+    # Supplier invoices: every Monday, the cost of last week's units per category.
+    for oid, pid, quantity, _unit in data["order_items"]:
+        if oid in sold:
+            week = order_day[oid] - timedelta(days=order_day[oid].weekday())
+            key = (week, category[pid])
+            cogs[key] = cogs.get(key, 0.0) + quantity * cost[pid]
+    invoices = []
+    for (week, cat), amount in sorted(cogs.items()):
+        invoice_on = week + timedelta(days=7)
+        supplier = SUPPLIERS[cat]
+        terms = 30
+        if cat == "Electronics":
+            terms = 30 if invoice_on >= date(2026, 10, 1) else 60
+        amount = round(amount * rng.uniform(0.95, 1.08), 2)
+        due = invoice_on + timedelta(days=terms)
+        paid = due
+        if date(2026, 7, 20) <= due <= date(2026, 9, 30) and rng.random() < 0.6:
+            paid = due + timedelta(days=rng.randint(8, 21))      # the new finance system
+        invoices.append([supplier, cat, invoice_on, terms, due, paid, amount, "weekly stock"])
+    restock = date(2025, 4, 8)                                 # after the stock-out, prepaid
+    invoices.append(["VoltSupply", "Electronics", restock, 0, restock, restock, 185_000.0,
+                     "restock after stock-out (prepaid)"])
+    for year in range(START.year, END.year + 1):               # Black Friday stock
+        invoice_on = date(year, 10, 5)
+        weekly = sum(a for (w, c), a in cogs.items() if w.year == year and w.month == 9) / 4.3
+        invoices.append(["VoltSupply", "Electronics", invoice_on, 30,
+                         invoice_on + timedelta(days=30), invoice_on + timedelta(days=30),
+                         round(weekly * 3.0, 2), "Black Friday stock"])
+    for supplier, _cat, _inv, _terms, _due, paid, amount, _note in invoices:
+        move(paid, "supplier payments", -amount, supplier)
+
+    move(date(2026, 7, 1), "capital spending", -150_000.0, "Warehouse automation")
+    move(date(2026, 9, 1), "capital spending", -150_000.0, "Warehouse automation")
+    move(date(2026, 9, 30), "dividend", -250_000.0, "Owners")
+    for week, channel, amount in data["marketing_spend"]:
+        move(date.fromisoformat(week) if isinstance(week, str) else week, "marketing", -amount,
+             channel.replace("_", " "))
+    carriers = {}
+    for oid, carrier, shipped, *_rest in data["shipments"]:
+        week = shipped - timedelta(days=shipped.weekday()) + timedelta(days=14)
+        rate = 4.70 if carrier == "ParcelOne" else 6.0
+        carriers[(week, carrier)] = carriers.get((week, carrier), 0.0) + rate
+    for (week, carrier), amount in carriers.items():
+        move(week, "shipping", -amount, carrier)
+    month = date(START.year, START.month, 1)
+    while month <= END:
+        years = (month - START).days / 365.25
+        move(month.replace(day=25), "payroll", -round(24_000 * (1.06 ** years), 2), "Staff")
+        move(month, "rent and running costs", -round(6_500 * (1.04 ** years)
+                                                     * rng.uniform(0.95, 1.1), 2), "Various")
+        if month.month in (1, 4, 7, 10):                       # taxes for the last quarter
+            q_end = month - timedelta(days=1)
+            q_start = date(q_end.year, ((q_end.month - 1) // 3) * 3 + 1, 1)
+            if q_start >= START:
+                revenue = sum(totals[o[0]] for o in data["orders"] if o[3] != "cancelled"
+                              and q_start <= date.fromisoformat(o[2]) <= q_end)
+                move(month.replace(day=20), "taxes", -round(revenue * 0.035, 2), "Tax office")
+        month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+
+    # Day by day: the balance, the credit line and interest.
+    by_day = {}
+    for (day, name, who), amount in moves.items():
+        by_day.setdefault(day, []).append((name, who, amount))
+    cash, drawn, rows, balance = START_CASH, 0.0, [], []
+    day = START
+    while day <= END:
+        for name, who, amount in by_day.get(day, []):
+            cash += amount
+            rows.append((day, name, who, round(amount, 2)))
+        limit = CREDIT_LINE[1] if day >= CREDIT_LINE[0] else 0.0
+        if day.day == 1 and drawn:
+            interest = round(drawn * 0.09 / 12, 2)
+            cash -= interest
+            rows.append((day, "interest", "Bank", -interest))
+        if cash < MIN_CASH and drawn < limit:
+            need = min(limit - drawn, round(MIN_CASH - cash + 40_000, -3))
+            drawn += need
+            cash += need
+            rows.append((day, "credit line drawn", "Bank", need))
+        elif cash > REPAY_ABOVE and drawn:
+            back = min(drawn, round(cash - REPAY_ABOVE + 20_000, -3))
+            drawn -= back
+            cash -= back
+            rows.append((day, "credit line repaid", "Bank", -back))
+        held = sum(a for release, a in paypal_held if release > day and
+                   release - timedelta(days=61) <= day)
+        balance.append((day, round(cash, 2), round(drawn, 2), limit, round(held, 2)))
+        day += timedelta(days=1)
+    return {
+        "cash_movements": [(i + 1, *r) for i, r in enumerate(rows)],
+        "cash_balance": balance,
+        "supplier_invoices": [(i + 1, *inv) for i, inv in enumerate(
+            sorted(invoices, key=lambda inv: inv[2])) if inv[2] <= END],
+    }
+
+
 def _poisson(rng, mean):
     """A Poisson count (Knuth; the means here are small)."""
 
@@ -791,7 +977,33 @@ CREATE TABLE refunds (
     amount {money} NOT NULL,
     reason TEXT NOT NULL
 );
+CREATE TABLE cash_movements (
+    id INTEGER PRIMARY KEY,
+    day DATE NOT NULL,
+    category TEXT NOT NULL,
+    counterparty TEXT NOT NULL,
+    amount {money} NOT NULL
+);
+CREATE TABLE cash_balance (
+    day DATE PRIMARY KEY,
+    cash_on_hand {money} NOT NULL,
+    credit_line_drawn {money} NOT NULL,
+    credit_line_limit {money} NOT NULL,
+    paypal_reserve_held {money} NOT NULL
+);
+CREATE TABLE supplier_invoices (
+    id INTEGER PRIMARY KEY,
+    supplier TEXT NOT NULL,
+    category TEXT NOT NULL,
+    invoice_on DATE NOT NULL,
+    terms_days INTEGER NOT NULL,
+    due_on DATE NOT NULL,
+    paid_on DATE,
+    amount {money} NOT NULL,
+    note TEXT
+);
 CREATE INDEX idx_orders_customer ON orders(customer_id);
+CREATE INDEX idx_cash_day ON cash_movements(day);
 CREATE INDEX idx_sends_date ON marketing_sends(sent_on);
 CREATE INDEX idx_payments_order ON payment_attempts(order_id);
 CREATE INDEX idx_payments_date ON payment_attempts(attempted_on);
@@ -810,7 +1022,8 @@ CREATE VIEW order_totals AS
 ORDER = ["customers", "products", "orders", "order_items", "marketing_spend",
          "payment_attempts", "shipments", "support_tickets", "product_reviews",
          "nps_responses", "competitor_prices", "stock_levels", "business_log",
-         "marketing_sends", "privacy_requests", "refunds"]
+         "marketing_sends", "privacy_requests", "refunds", "cash_movements", "cash_balance",
+         "supplier_invoices"]
 
 
 def write_sqlite(data, path):

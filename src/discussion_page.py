@@ -42,6 +42,12 @@ def _call(agent):
     st.session_state.room_call = {"agent": agent, "request": ""}
 
 
+def _mention(agent):
+    """Put "@Agent " in the chat box, ready for the user's question (not sent)."""
+
+    st.session_state.room_chat_input = f"@{agent} "
+
+
 def _queue(question, target="team"):
     st.session_state.room_queued = {"question": question, "target": target or "team"}
 
@@ -217,17 +223,29 @@ def _side_panel(ready):
             '<div class="ip-card-sub">Call on an agent for its opinion or a '
             'suggested action.</div>')
     has_answer = bool(st.session_state.room_answer)
+    group = None
     for agent, spec in room.AGENTS.items():
-        if agent == "Conclusion":
-            st.divider()
-        st.button(agent, key=f"room_agent_{agent.replace(' ', '_').lower()}",
-                  icon=spec["icon"], width="stretch", disabled=not ready,
-                  type="primary" if agent == "Conclusion" else "secondary",
-                  help=f"The {agent.lower()} {spec['role']}. Ask: {spec['ask']}",
-                  on_click=_call, args=(agent,))
+        if spec["group"] != group:
+            group = spec["group"]
+            st.caption(f"**{room.GROUPS[group]}**")
+        name = agent.replace(' ', '_').lower()
+        # One row: the agent's button with a small @ drawn inside its right end
+        # (main.py CSS: .st-key-room_row_*), so the @ looks part of the button.
+        with st.container(key=f"room_row_{name}"):
+            st.button(agent, key=f"room_agent_{name}",
+                      icon=spec["icon"], width="stretch", disabled=not ready,
+                      type="primary" if agent == "Conclusion" else "secondary",
+                      help=f"The {agent.lower()} {spec['role']}. Ask: {spec['ask']}",
+                      on_click=_call, args=(agent,))
+            st.button("", key=f"room_at_{name}", icon=":material/alternate_email:",
+                      type="tertiary", disabled=not ready,
+                      help=f"Write @{agent} in the chat box, to ask the {agent.lower()} "
+                           "your own question",
+                      on_click=_mention, args=(agent,))
     st.caption("They talk about the last question the team answered."
                if has_answer else "No question yet: they will tell you how they can help.")
-    st.caption("Tip: write \"@Critic ...\" in the chat to ask one agent directly.")
+    st.caption("Tip: the @ button next to an agent starts a message to it "
+               "(\"@Critic ...\") in the chat box.")
 
 
 def render(settings, user):
@@ -269,7 +287,7 @@ def render(settings, user):
                  "Admin → DBChat and that the database service is running.",
                  icon=":material/database_off:")
 
-    chat_column, side_column = st.columns([5, 1.6], gap="medium")
+    chat_column, side_column = st.columns([5, 1.9], gap="medium")
     with side_column, st.container(border=True, key="room_side"):
         _side_panel(ready)
 

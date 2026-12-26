@@ -181,8 +181,8 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   agent turn (with hand-off lines, queries attached to the agent that ran
   them; the Writer's message becomes the answer). Side buttons, one per
   agent in `room.AGENTS` (Planner, Investigator, Lead analyst, SQL agent,
-  Writer, Critic, Compliance, Clients (the clients' view, suggests a new or
-  changed service), and Conclusion, which has the final word and
+  Writer, Critic, Clients (the clients' view, suggests a new or changed
+  service), Compliance, Liquidity (cash), and Conclusion, which has the final word and
   reads the last 30 messages, the others 10), call
   `room.opinion(agent, ctx, chat, prompts=...)`: the analyst model answers
   in the agent's persona as JSON `{message, action}` from the findings and
@@ -220,7 +220,7 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   (topics, resolution hours slower under load, satisfaction),
   `product_reviews`, `nps_responses` (comments; Germany mentions the
   competitor Nordkauf), `competitor_prices` (their price as % of ours),
-  `stock_levels` (weekly), `business_log` (19 incidents/decisions/news,
+  `stock_levels` (weekly), `business_log` (27 incidents/decisions/news,
   some with no effect). The analyst team reads them through the semantic
   model's `signals` (semantic.SIGNALS; `engine.signal`, `report.
   signal_facts`, `team._signals`: findings of kind signal/log, compared
@@ -237,6 +237,24 @@ doing, which segment underperforms). Plain lookups stay with the SQL agent.
   Compliance agent's rules read signals marketing_consent, late_refunds,
   privacy_overdue and the privacy/compliance log entries. Day ranges
   ("9-22 November 2026", "same days last year") are read by `periods`.
+  Cash (`cashflow()` in the script, stream `seed + 11`): `cash_movements`
+  (daily per category: receipts by payment method and their timing,
+  marketplace payouts, refunds, supplier payments, marketing, payroll,
+  rent, shipping, taxes, capital spending, dividend, interest, credit
+  line), `cash_balance` (daily cash, credit line drawn/limit, PayPal
+  reserve held), `supplier_invoices` (terms, due, paid). Story: prepaid
+  Electronics restock Apr 2025; credit line $250k from Mar 2026 (drawn
+  below $60k); warehouse automation $150k Jul + Sep 2026; supplier
+  invoices paid late Aug-Sep 2026 (new finance system) -> VoltSupply
+  terms 60 -> 30 days from Oct 2026; $250k dividend 30 Sep 2026 -> line
+  drawn 2 Oct ($41k), +$80k on 4 Nov (Black Friday stock), $121k by Dec;
+  PayPal holds 25% of payouts for 60 days from 12 Nov 2026. Signals
+  cash_position, cash_flows, supplier_terms, supplier_late feed the
+  Liquidity agent (rules: `room._liquidity`). Side panel order: the
+  analysis (work order), business view (Clients, Compliance, Liquidity),
+  final word (Conclusion): `AGENTS[...]["group"]`, `room.GROUPS`.
+  Backups before the 2026-12-26 loads: `shop_before_service_data_`,
+  `shop_before_compliance_data_`, `shop_before_cash_data_20261226.dump`.
   Backup before this load:
   `data/backups/shop_before_service_data_20261226.dump`.
 - Backup of the old 300-order `shop`:

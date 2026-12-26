@@ -199,6 +199,13 @@ def test_room_page_chat_opinions_and_actions(room_app):
     assert asked == [opinion["action"]["question"]]
     assert app.session_state.room_messages[-1]["agent"] == "SQL agent"
 
+    # The @ button next to an agent writes "@Agent " in the chat box (not sent).
+    count = len(app.session_state.room_messages)
+    app.button(key="room_at_lead_analyst").click().run()
+    assert not app.exception
+    assert app.chat_input(key="room_chat_input").proto.value == "@Lead analyst "
+    assert len(app.session_state.room_messages) == count
+
     # "@Lead analyst ..." asks one agent directly.
     app.chat_input(key="room_chat_input").set_value("@lead analyst what do you think?").run()
     assert not app.exception
@@ -207,6 +214,8 @@ def test_room_page_chat_opinions_and_actions(room_app):
 
     app.button(key="room_agent_compliance").click().run()
     assert app.session_state.room_messages[-1]["agent"] == "Compliance"
+    app.button(key="room_agent_liquidity").click().run()
+    assert app.session_state.room_messages[-1]["agent"] == "Liquidity"
     app.button(key="room_agent_clients").click().run()
     assert app.session_state.room_messages[-1]["agent"] == "Clients"
     app.button(key="room_agent_conclusion").click().run()
@@ -364,3 +373,31 @@ def test_agents_get_their_evidence_first(engine):  # noqa: F811
     room.opinion("Clients", ctx_for(answer, room.transcript(events)), chat)
     evidence = chat.calls[0][1]["content"].split("The evidence most relevant to you:")[1]
     assert "What unhappy customers say" in evidence.split("Findings:")[0]
+
+
+def test_liquidity_reads_the_cash_story(engine):  # noqa: F811
+    events = list(AnalystTeam(engine, today=TODAY).run(
+        "Why did revenue fall in Germany since September 2026?"))
+    answer = next(e["answer"] for e in events if e["type"] == "done")
+    view = room.opinion("Liquidity", ctx_for(answer, room.transcript(events)))
+    assert view["text"].startswith("Cash is under pressure.")
+    assert "credit line drawn: $121,000" in view["text"]
+    assert "Dividend of $250,000" in view["text"]
+    assert view["action"]["question"] is None and "trade-off" in view["action"]["label"]
+    chat = Scripted({"message": "Cash is tight.", "action": None})
+    room.opinion("Liquidity", ctx_for(answer, room.transcript(events)), chat)
+    evidence = chat.calls[0][1]["content"].split("The evidence most relevant to you:")[1]
+    assert "Company cash position" in evidence.split("Findings:")[0]
+    stockout = list(AnalystTeam(engine, today=TODAY).run(
+        "What happened to electronics sales in March 2025?"))
+    answer = next(e["answer"] for e in stockout if e["type"] == "done")
+    assert "not the issue" in room.opinion("Liquidity", ctx_for(answer))["text"]
+
+
+def test_buttons_follow_the_work_then_business_then_final_word():
+    assert list(room.AGENTS) == ["Planner", "Investigator", "Lead analyst", "SQL agent",
+                                 "Writer", "Critic", "Clients", "Compliance", "Liquidity",
+                                 "Conclusion"]
+    groups = [spec["group"] for spec in room.AGENTS.values()]
+    assert groups == sorted(groups, key=["analysis", "business", "final"].index)
+    assert set(groups) == set(room.GROUPS)

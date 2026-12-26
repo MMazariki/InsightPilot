@@ -21,9 +21,11 @@ import re
 from src.dbchat.analyst import agents, critic, semantic
 from src.dbchat.analyst.periods import Period
 
-# The agents with a button, in the order of the side panel.
+# The agents with a button, in the order of the side panel: the analysis in the
+# order the team works, then the business view, then the final word.
 AGENTS = {
     "Planner": {
+        "group": "analysis",
         "icon": ":material/route:",
         "role": "reads the question and decides the metric, the periods and the comparison",
         "ask": "Is the framing right?",
@@ -31,18 +33,21 @@ AGENTS = {
                  "Suggest one different angle worth analysing: another metric, another "
                  "period or another comparison."},
     "Investigator": {
+        "group": "analysis",
         "icon": ":material/query_stats:",
         "role": "runs the queries: totals, the split of the change, every segment",
         "ask": "What should we dig into?",
         "focus": "Point at the one finding most worth digging into and suggest the "
                  "drill-down that would show more (a segment by another dimension)."},
     "Lead analyst": {
+        "group": "analysis",
         "icon": ":material/psychology:",
         "role": "ranks the findings and names the most likely root cause",
         "ask": "What is the root cause?",
         "focus": "Give your verdict on the most likely root cause and how sure you are, "
                  "then suggest the next step for the business."},
     "SQL agent": {
+        "group": "analysis",
         "icon": ":material/database:",
         "role": "checks a detail on the raw tables with its own SQL",
         "ask": "What should we check in the raw data?",
@@ -50,35 +55,22 @@ AGENTS = {
                  "customers, products, marketing spend) that would confirm or rule out "
                  "the main explanation. Write the check as a plain-English question."},
     "Writer": {
+        "group": "analysis",
         "icon": ":material/edit_note:",
         "role": "explains the findings in plain words",
         "ask": "How do we tell the managers?",
         "focus": "Give the two-sentence version for a busy manager, then suggest a "
                  "practical business action that follows from the findings."},
     "Critic": {
+        "group": "analysis",
         "icon": ":material/fact_check:",
         "role": "checks every number and challenges the conclusion",
         "ask": "What could be wrong?",
         "focus": "Challenge the conclusion: weak evidence, another explanation, "
                  "seasonality, a missing comparison. Suggest the one check that would "
                  "settle it."},
-    "Compliance": {
-        "icon": ":material/policy:",
-        "role": "checks the findings and the suggested actions for compliance risks",
-        "ask": "Is this allowed?",
-        "focus": "Review the findings and the actions the other agents suggested for "
-                 "compliance risks: customers' personal data (names, emails) and privacy "
-                 "rules such as GDPR for EU customers, marketing sent without consent, privacy "
-                 "requests answered after the 30-day deadline, refunds later than the 14 days "
-                 "EU consumer law allows, personal data shared without a data processing "
-                 "agreement, letters from authorities, fair pricing (no unjustified price "
-                 "differences between countries or customer groups), and presenting "
-                 "estimates as facts in reports. Base what you say on the findings and the "
-                 "business log. Say what is fine and what needs care, and suggest one "
-                 "safeguard or remedy.",
-        "evidence": ["marketing_consent", "marketing_reactions", "privacy_requests",
-                     "privacy_overdue", "late_refunds", "consent", "business_log"]},
     "Clients": {
+        "group": "business",
         "icon": ":material/support_agent:",
         "role": "speaks for the shop's clients: how the findings look from their side",
         "ask": "What would our clients say?",
@@ -96,15 +88,51 @@ AGENTS = {
         "advice_only": True,
         "evidence": ["nps_comments", "review_comments", "tickets", "late_deliveries",
                      "payment_failures", "nps", "ratings", "competitors"]},
+    "Compliance": {
+        "group": "business",
+        "icon": ":material/verified_user:",
+        "role": "checks the findings and the suggested actions for compliance risks",
+        "ask": "Is this allowed?",
+        "focus": "Review the findings and the actions the other agents suggested for "
+                 "compliance risks: customers' personal data (names, emails) and privacy "
+                 "rules such as GDPR for EU customers, marketing sent without consent, privacy "
+                 "requests answered after the 30-day deadline, refunds later than the 14 days "
+                 "EU consumer law allows, personal data shared without a data processing "
+                 "agreement, letters from authorities, fair pricing (no unjustified price "
+                 "differences between countries or customer groups), and presenting "
+                 "estimates as facts in reports. Base what you say on the findings and the "
+                 "business log. Say what is fine and what needs care, and suggest one "
+                 "safeguard or remedy.",
+        "evidence": ["marketing_consent", "marketing_reactions", "privacy_requests",
+                     "privacy_overdue", "late_refunds", "consent", "business_log"]},
+    "Liquidity": {
+        "group": "business",
+        "icon": ":material/account_balance:",
+        "role": "watches the company's cash: the balance, the credit line, money held back or "
+                "owed, and supplier payment terms",
+        "ask": "Can we afford it?",
+        "focus": "Say what the findings mean for cash: how much cash there is and where it went "
+                 "(the company cash flows and position, supplier payment terms, refunds owed, "
+                 "money a payment provider holds back, one-off payments such as dividends or "
+                 "projects in the business log). Say whether the credit line is at risk and how "
+                 "the actions the other agents suggested would affect cash. Suggest one action "
+                 "to protect liquidity, and name its trade-off. Your action is that advice "
+                 "(\"question\": null), never a request for more analysis.",
+        "evidence": ["cash_position", "cash_flows", "supplier_terms", "supplier_late",
+                     "late_refunds", "business_log"],
+        "advice_only": True},
     "Conclusion": {
+        "group": "final",
         "icon": ":material/gavel:",
         "role": "has the final word: weighs the findings and what every agent said",
         "ask": "What is the final word?",
         "focus": "Close the discussion. Weigh the findings and what the other agents said "
                  "(including any doubts and compliance concerns), then state: the conclusion "
                  "(the most likely root cause), how sure the team is, and the one action to "
-                 "take next. Mention the agents you agree or disagree with by name."},
+                 "take next. Mention the agents you agree or disagree with by name."}
 }
+GROUPS = {"analysis": "The analysis", "business": "Business view",
+          "final": "Final word"}
 ICONS = {name: spec["icon"] for name, spec in AGENTS.items()}
 ICONS["Translator"] = ":material/translate:"
 ICONS["Team"] = ":material/groups:"
@@ -665,6 +693,59 @@ def _clients(ctx):
                        "target": None}}
 
 
+FINANCE_FIRST = ("Dividend", "PayPal holds", "shortens payment terms", "Warehouse",
+                 "paid in advance", "Accounts payable")
+
+
+def _liquidity(ctx):
+    if not ctx["answer"]:
+        return {"text": "I watch the cash: the balance, the credit line, money a payment "
+                        "provider holds back, refunds we owe and supplier terms. Ask the team a "
+                        "question and I will say what it means for cash.", "action": None}
+    position = _signal(ctx, "cash_position")
+    flows = _signal(ctx, "cash_flows")
+    terms = _signal(ctx, "supplier_terms")
+    late = _signal(ctx, "supplier_late")
+    refunds = _signal(ctx, "late_refunds")
+    log = _signal(ctx, "business_log")
+    finance = [f for f in (log or {}).get("facts") or [] if "(finance)" in f
+               and any(word in f for word in FINANCE_FIRST)]
+    finance.sort(key=lambda f: next(i for i, w in enumerate(FINANCE_FIRST) if w in f))
+    position_text = " ".join((position or {}).get("facts") or [])
+    drawn = "credit line drawn" in position_text
+    reserve = "PayPal reserve" in position_text
+    if not (position or terms or late or finance):
+        return {"text": "Nothing in the cash data moved with this change; liquidity is not the "
+                        "issue here.", "action": None}
+    points = ["Cash is under pressure." if drawn or reserve else "Cash moved, but it is not a "
+              "worry yet."]
+    if position:
+        points.extend(position["facts"][:3])
+    if flows:
+        points.extend(f for f in flows["facts"] if "credit line" not in f)
+    if terms:
+        points.append(terms["summary"])
+    if late:
+        points.append(late["summary"])
+    points.extend(f.split(". ")[0].replace("Business log, ", "The business log has ") + "."
+                  for f in finance[:2])
+    if refunds:
+        points.append(refunds["summary"] + " That money is still owed to customers.")
+    if reserve:
+        remedy = ("Ask PayPal to release the reserve now that the failures are fixed; the "
+                  "trade-off is a few weeks of tighter checks on our payouts")
+    elif terms:
+        remedy = ("Agree an on-time payment plan with the supplier to win back longer terms; "
+                  "the trade-off is less flexibility on payment dates")
+    elif drawn:
+        remedy = ("Hold back non-urgent spending until the credit line is repaid; the "
+                  "trade-off is slower investment")
+    else:
+        remedy = "Keep a cash buffer of at least two months of costs"
+    return {"text": " ".join(points[:6]),
+            "action": {"label": remedy, "question": None, "target": None}}
+
+
 def _conclusion(ctx):
     drivers = _drivers(ctx)
     if not drivers:
@@ -692,5 +773,5 @@ def _conclusion(ctx):
 
 RULES = {"Planner": _planner, "Investigator": _investigator, "Lead analyst": _lead,
          "SQL agent": _sql, "Writer": _writer, "Critic": _critic,
-         "Compliance": _compliance, "Clients": _clients,
+         "Compliance": _compliance, "Clients": _clients, "Liquidity": _liquidity,
          "Conclusion": _conclusion}

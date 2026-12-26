@@ -194,6 +194,24 @@ html, body, .stApp, .stMarkdown, button, input, textarea {
 }
 .st-key-starters button p { font-size: .9rem; }
 
+/* Discussion Room: a small @ inside the right end of each agent's button */
+[class*="st-key-room_row_"] { position: relative; gap: 0 !important; }
+[class*="st-key-room_row_"] [class*="st-key-room_agent_"] button { padding-right: 2.4rem; }
+[class*="st-key-room_row_"] [class*="st-key-room_at_"] {
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    width: auto !important; z-index: 2;
+}
+[class*="st-key-room_at_"] button {
+    border: none; background: transparent; box-shadow: none; color: var(--ip-faint);
+    min-height: 0; padding: 2px 5px; border-radius: 6px;
+}
+[class*="st-key-room_at_"] button:hover { color: var(--ip-blue); background: var(--ip-hover); }
+[class*="st-key-room_at_"] button [data-testid="stIconMaterial"] { font-size: .95rem; }
+.st-key-room_row_conclusion .st-key-room_at_conclusion button { color: rgba(255,255,255,.7); }
+.st-key-room_row_conclusion .st-key-room_at_conclusion button:hover {
+    color: #fff; background: rgba(255,255,255,.18);
+}
+
 /* Navigation bar: the main pages as tabs, the admin pages as icons */
 .st-key-ip_nav {
     background: var(--ip-surface); border: 1px solid var(--ip-line); border-radius: 14px;
